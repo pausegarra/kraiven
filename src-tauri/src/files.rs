@@ -1,0 +1,332 @@
+use crate::store::{message, Result};
+use serde::Serialize;
+use std::fs;
+use std::io::{Read, Write};
+use std::path::{Component, Path, PathBuf};
+use std::process::Command;
+
+const MAX_FILE: u64 = 2 * 1024 * 1024;
+
+#[derive(Serialize)]
+pub struct Entry {
+    name: String,
+    path: String,
+    directory: bool,
+}
+
+#[derive(Serialize)]
+pub struct Change {
+    path: String,
+    staged: char,
+    unstaged: char,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Changes {
+    git: bool,
+    branch: Option<String>,
+    files: Vec<Change>,
+}
+
+#[derive(Serialize)]
+pub struct Diff {
+    staged: String,
+    unstaged: String,
+}
+
+pub fn root(directory: &Path) -> Result<PathBuf> {
+    let resolved = directory.canonicalize().map_err(message)?;
+    if !resolved.is_dir() || resolved != directory {
+        return Err("The workspace folder has moved.".into());
+    }
+    Ok(resolved)
+}
+
+fn relative(path: &str, allow_empty: bool) -> Result<&Path> {
+    let path = Path::new(path);
+    if (!allow_empty && path.as_os_str().is_empty())
+        || path
+            .components()
+            .any(|part| !matches!(part, Component::Normal(name) if name != ".git"))
+    {
+        return Err("This path is outside the workspace or reserved for Git.".into());
+    }
+    Ok(path)
+}
+
+pub(crate) fn resolve(directory: &Path, path: &str, allow_empty: bool) -> Result<PathBuf> {
+    let mut resolved = root(directory)?;
+    for part in relative(path, allow_empty)?.components() {
+        resolved.push(part.as_os_str());
+        if resolved.symlink_metadata().map_err(message)?.is_symlink() {
+            return Err("Open the target folder to access symbolic links.".into());
+        }
+    }
+    Ok(resolved)
+}
+
+pub fn list(directory: &Path, path: &str) -> Result<Vec<Entry>> {
+    let base = root(directory)?;
+    let dir = resolve(directory, path, true)?;
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(dir).map_err(message)? {
+        let entry = entry.map_err(message)?;
+        let kind = entry.file_type().map_err(message)?;
+        if entry.file_name() == ".git" || (!kind.is_file() && !kind.is_dir()) {
+            continue;
+        }
+        let name = entry.file_name();
+        let absolute = entry.path();
+        let (Some(name), Some(path)) = (
+            name.to_str(),
+            absolute.strip_prefix(&base).ok().and_then(Path::to_str),
+        ) else {
+            continue;
+        };
+        entries.push(Entry {
+            name: name.into(),
+            path: path.into(),
+            directory: kind.is_dir(),
+        });
+    }
+    entries.sort_by(|a, b| {
+        b.directory
+            .cmp(&a.directory)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    Ok(entries)
+}
+
+fn read_text(path: &Path) -> Result<String> {
+    let meta = path.metadata().map_err(message)?;
+    if !meta.is_file() || meta.len() > MAX_FILE {
+        return Err("The editor supports text files up to 2 MiB.".into());
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .map_err(message)?
+        .take(MAX_FILE + 1)
+        .read_to_end(&mut bytes)
+        .map_err(message)?;
+    if bytes.len() as u64 > MAX_FILE || bytes.contains(&0) {
+        return Err("The editor supports text files up to 2 MiB.".into());
+    }
+    String::from_utf8(bytes).map_err(|_| "This file is not encoded in UTF-8.".into())
+}
+
+pub fn read(directory: &Path, path: &str) -> Result<String> {
+    read_text(&resolve(directory, path, false)?)
+}
+
+pub fn save(directory: &Path, path: &str, original: &str, content: &str) -> Result<()> {
+    if content.len() as u64 > MAX_FILE || content.contains('\0') {
+        return Err("The editor supports text files up to 2 MiB.".into());
+    }
+    let target = resolve(directory, path, false)?;
+    let mut temp = tempfile::NamedTempFile::new_in(target.parent().unwrap()).map_err(message)?;
+    temp.write_all(content.as_bytes()).map_err(message)?;
+    temp.as_file()
+        .set_permissions(target.metadata().map_err(message)?.permissions())
+        .map_err(message)?;
+    temp.as_file().sync_all().map_err(message)?;
+    if read_text(&resolve(directory, path, false)?)? != original {
+        return Err(
+            "The file changed on disk. Copy your edits and reopen the file before saving.".into(),
+        );
+    }
+    temp.persist(&target).map_err(message)?;
+    Ok(())
+}
+
+fn git(directory: &Path, args: &[&str]) -> Result<std::process::Output> {
+    Command::new("git")
+        .current_dir(root(directory)?)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_LITERAL_PATHSPECS", "1")
+        .args(args)
+        .output()
+        .map_err(|e| format!("Git: {e}"))
+}
+
+pub fn changes(directory: &Path) -> Result<Changes> {
+    let repository = git(directory, &["rev-parse", "--is-inside-work-tree"])?;
+    if !repository.status.success() || repository.stdout != b"true\n" {
+        return Ok(Changes {
+            git: false,
+            branch: None,
+            files: Vec::new(),
+        });
+    }
+    let branch_output = git(directory, &["branch", "--show-current"])?;
+    let branch = String::from_utf8_lossy(&branch_output.stdout)
+        .trim()
+        .to_owned();
+    let output = git(
+        directory,
+        &[
+            "status",
+            "--porcelain=v1",
+            "--no-renames",
+            "-z",
+            "--untracked-files=all",
+            "--",
+            ".",
+        ],
+    )?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().into());
+    }
+    // Porcelain v1 uses repo-root paths even when the project is a subdirectory.
+    let prefix = git(directory, &["rev-parse", "--show-prefix"])?;
+    let prefix = String::from_utf8_lossy(&prefix.stdout);
+    let prefix = prefix.strip_suffix('\n').unwrap_or(&prefix);
+    let files = output
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter_map(|line| {
+            let [staged, unstaged, b' ', rest @ ..] = line else {
+                return None;
+            };
+            let path = std::str::from_utf8(rest).ok()?.strip_prefix(prefix)?;
+            relative(path, false).ok()?;
+            Some(Change {
+                path: path.to_owned(),
+                staged: *staged as char,
+                unstaged: *unstaged as char,
+            })
+        })
+        .collect();
+    Ok(Changes {
+        git: true,
+        branch: Some(if branch.is_empty() {
+            "HEAD".into()
+        } else {
+            branch
+        }),
+        files,
+    })
+}
+
+pub fn diff(directory: &Path, path: &str) -> Result<Diff> {
+    relative(path, false)?;
+    let run = |staged: bool| -> Result<String> {
+        let mut args = vec!["diff", "--no-color", "--no-ext-diff", "--no-textconv"];
+        if staged {
+            args.push("--cached");
+        }
+        args.extend(["--", path]);
+        let output = git(directory, &args)?;
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).trim().into());
+        }
+        let end = output.stdout.len().min(MAX_FILE as usize);
+        let mut text = String::from_utf8_lossy(&output.stdout[..end]).into_owned();
+        if end < output.stdout.len() {
+            text.push_str("\n… diff truncated to 2 MiB\n");
+        }
+        Ok(text)
+    };
+    let staged = run(true)?;
+    let mut unstaged = run(false)?;
+    if staged.is_empty() && unstaged.is_empty() {
+        let status = git(
+            directory,
+            &[
+                "status",
+                "--porcelain=v1",
+                "--untracked-files=all",
+                "--",
+                path,
+            ],
+        )?;
+        if status.stdout.starts_with(b"?? ") {
+            unstaged = match read(directory, path) {
+                Ok(content) if content.is_empty() => format!("New empty file · {path}"),
+                Ok(content) => format!(
+                    "+++ b/{path}\n{}",
+                    content
+                        .lines()
+                        .map(|line| format!("+{line}"))
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                ),
+                Err(error) => format!("New file · {path}\n{error}"),
+            };
+        }
+    }
+    Ok(Diff { staged, unstaged })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_stale_editor_writes_and_preserves_line_endings() {
+        let folder = tempfile::tempdir().unwrap();
+        let project = folder.path().canonicalize().unwrap();
+        let target = folder.path().join("notes.txt");
+        fs::write(&target, "first\r\n").unwrap();
+        let original = read(&project, "notes.txt").unwrap();
+        save(&project, "notes.txt", &original, "second\r\n").unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "second\r\n");
+        assert!(save(&project, "notes.txt", &original, "stale\r\n").is_err());
+        assert_eq!(fs::read_to_string(&target).unwrap(), "second\r\n");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn rejects_paths_and_links_outside_the_project() {
+        let outside = tempfile::tempdir().unwrap();
+        let within = tempfile::tempdir().unwrap();
+        fs::write(outside.path().join("note"), "original").unwrap();
+        std::os::unix::fs::symlink(outside.path(), within.path().join("outside")).unwrap();
+        let project = within.path().canonicalize().unwrap();
+        assert!(list(&project, "").unwrap().is_empty());
+        assert!(list(&project, "outside").is_err());
+        assert!(read(&project, "outside/note").is_err());
+        assert!(save(&project, "outside/note", "original", "updated").is_err());
+        assert!(read(&project, "../note").is_err());
+        assert_eq!(
+            fs::read_to_string(outside.path().join("note")).unwrap(),
+            "original"
+        );
+    }
+
+    #[test]
+    fn lists_and_diffs_staged_unstaged_and_new_files_in_project_subfolder() {
+        let repo = tempfile::tempdir().unwrap();
+        let top = repo.path().canonicalize().unwrap();
+        assert!(git(&top, &["init", "-q"]).unwrap().status.success());
+        let subfolder = repo.path().join("settings");
+        fs::create_dir(&subfolder).unwrap();
+        let project = subfolder.canonicalize().unwrap();
+        let target = subfolder.join("local.ini");
+        fs::write(&target, "value=staged\n").unwrap();
+        assert!(git(&top, &["add", "settings/local.ini"])
+            .unwrap()
+            .status
+            .success());
+        fs::write(&target, "value=workdir\n").unwrap();
+        fs::write(repo.path().join("elsewhere.ini"), "outside the project").unwrap();
+        fs::write(subfolder.join("new.txt"), "new").unwrap();
+
+        let changes = changes(&project).unwrap();
+        assert_eq!(changes.files.len(), 2);
+        let local = changes
+            .files
+            .iter()
+            .find(|file| file.path == "local.ini")
+            .unwrap();
+        assert_eq!((local.staged, local.unstaged), ('A', 'M'));
+        let result = diff(&project, "local.ini").unwrap();
+        assert!(result.staged.contains("+value=staged"));
+        assert!(result.unstaged.contains("+value=workdir"));
+        assert!(diff(&project, "new.txt").unwrap().unstaged.contains("+new"));
+    }
+}

@@ -1,0 +1,449 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-15T19:22:36Z",
+  "title": "Interfaz de Kraiven",
+  "extensions": {
+    "colorMeta": {
+      "canvas": {
+        "role": "neutral",
+        "displayName": "Carbón de trabajo",
+        "tonalRamp": [
+          "oklch(15% 0.0042 187.9)",
+          "oklch(26% 0.0081 187.9)",
+          "oklch(38% 0.0109 187.9)",
+          "oklch(49% 0.0131 187.9)",
+          "oklch(61% 0.0131 187.9)",
+          "oklch(72% 0.0118 187.9)",
+          "oklch(84% 0.0089 187.9)",
+          "oklch(95% 0.0037 187.9)"
+        ]
+      },
+      "rail": {
+        "role": "neutral",
+        "displayName": "Carbón lateral",
+        "tonalRamp": [
+          "oklch(15% 0.0038 186.8)",
+          "oklch(26% 0.0075 186.8)",
+          "oklch(38% 0.0100 186.8)",
+          "oklch(49% 0.0120 186.8)",
+          "oklch(61% 0.0120 186.8)",
+          "oklch(72% 0.0108 186.8)",
+          "oklch(84% 0.0082 186.8)",
+          "oklch(95% 0.0034 186.8)"
+        ]
+      },
+      "panel": {
+        "role": "neutral",
+        "displayName": "Carbón del inspector",
+        "tonalRamp": [
+          "oklch(15% 0.0042 187.9)",
+          "oklch(26% 0.0082 187.9)",
+          "oklch(38% 0.0109 187.9)",
+          "oklch(49% 0.0132 187.9)",
+          "oklch(61% 0.0132 187.9)",
+          "oklch(72% 0.0119 187.9)",
+          "oklch(84% 0.0090 187.9)",
+          "oklch(95% 0.0037 187.9)"
+        ]
+      },
+      "chrome": {
+        "role": "neutral",
+        "displayName": "Carbón de barra y editor",
+        "tonalRamp": [
+          "oklch(15% 0.0044 179.8)",
+          "oklch(26% 0.0085 179.8)",
+          "oklch(38% 0.0114 179.8)",
+          "oklch(49% 0.0137 179.8)",
+          "oklch(61% 0.0137 179.8)",
+          "oklch(72% 0.0124 179.8)",
+          "oklch(84% 0.0093 179.8)",
+          "oklch(95% 0.0038 179.8)"
+        ]
+      },
+      "control": {
+        "role": "neutral",
+        "displayName": "Fondo de control",
+        "tonalRamp": [
+          "oklch(15% 0.0050 182.8)",
+          "oklch(26% 0.0097 182.8)",
+          "oklch(38% 0.0130 182.8)",
+          "oklch(49% 0.0156 182.8)",
+          "oklch(61% 0.0156 182.8)",
+          "oklch(72% 0.0141 182.8)",
+          "oklch(84% 0.0106 182.8)",
+          "oklch(95% 0.0044 182.8)"
+        ]
+      },
+      "hover": {
+        "role": "neutral",
+        "displayName": "Fondo de interacción",
+        "tonalRamp": [
+          "oklch(15% 0.0062 180.4)",
+          "oklch(26% 0.0120 180.4)",
+          "oklch(38% 0.0161 180.4)",
+          "oklch(49% 0.0193 180.4)",
+          "oklch(61% 0.0193 180.4)",
+          "oklch(72% 0.0174 180.4)",
+          "oklch(84% 0.0131 180.4)",
+          "oklch(95% 0.0054 180.4)"
+        ]
+      },
+      "selected": {
+        "role": "neutral",
+        "displayName": "Fondo de selección",
+        "tonalRamp": [
+          "oklch(15% 0.0093 174.6)",
+          "oklch(26% 0.0180 174.6)",
+          "oklch(38% 0.0240 174.6)",
+          "oklch(49% 0.0290 174.6)",
+          "oklch(61% 0.0290 174.6)",
+          "oklch(72% 0.0261 174.6)",
+          "oklch(84% 0.0197 174.6)",
+          "oklch(95% 0.0081 174.6)"
+        ]
+      },
+      "line": {
+        "role": "neutral",
+        "displayName": "Divisor",
+        "tonalRamp": [
+          "oklch(15% 0.0067 176.8)",
+          "oklch(26% 0.0130 176.8)",
+          "oklch(38% 0.0174 176.8)",
+          "oklch(49% 0.0209 176.8)",
+          "oklch(61% 0.0209 176.8)",
+          "oklch(72% 0.0188 176.8)",
+          "oklch(84% 0.0142 176.8)",
+          "oklch(95% 0.0059 176.8)"
+        ]
+      },
+      "line-strong": {
+        "role": "neutral",
+        "displayName": "Borde de botón secundario",
+        "tonalRamp": [
+          "oklch(15% 0.0086 174.6)",
+          "oklch(26% 0.0166 174.6)",
+          "oklch(38% 0.0222 174.6)",
+          "oklch(49% 0.0268 174.6)",
+          "oklch(61% 0.0268 174.6)",
+          "oklch(72% 0.0241 174.6)",
+          "oklch(84% 0.0182 174.6)",
+          "oklch(95% 0.0075 174.6)"
+        ]
+      },
+      "line-input": {
+        "role": "neutral",
+        "displayName": "Borde de campo",
+        "tonalRamp": [
+          "oklch(15% 0.0098 167.1)",
+          "oklch(26% 0.0190 167.1)",
+          "oklch(38% 0.0255 167.1)",
+          "oklch(49% 0.0307 167.1)",
+          "oklch(61% 0.0307 167.1)",
+          "oklch(72% 0.0276 167.1)",
+          "oklch(84% 0.0209 167.1)",
+          "oklch(95% 0.0086 167.1)"
+        ]
+      },
+      "text": {
+        "role": "neutral",
+        "displayName": "Texto principal",
+        "tonalRamp": [
+          "oklch(15% 0.0032 164.9)",
+          "oklch(26% 0.0062 164.9)",
+          "oklch(38% 0.0084 164.9)",
+          "oklch(49% 0.0101 164.9)",
+          "oklch(61% 0.0101 164.9)",
+          "oklch(72% 0.0091 164.9)",
+          "oklch(84% 0.0069 164.9)",
+          "oklch(95% 0.0028 164.9)"
+        ]
+      },
+      "muted": {
+        "role": "neutral",
+        "displayName": "Texto secundario",
+        "tonalRamp": [
+          "oklch(15% 0.0074 154.0)",
+          "oklch(26% 0.0143 154.0)",
+          "oklch(38% 0.0191 154.0)",
+          "oklch(49% 0.0230 154.0)",
+          "oklch(61% 0.0230 154.0)",
+          "oklch(72% 0.0207 154.0)",
+          "oklch(84% 0.0157 154.0)",
+          "oklch(95% 0.0064 154.0)"
+        ]
+      },
+      "accent": {
+        "role": "primary",
+        "displayName": "Menta",
+        "tonalRamp": [
+          "oklch(15% 0.0218 167.3)",
+          "oklch(26% 0.0423 167.3)",
+          "oklch(38% 0.0566 167.3)",
+          "oklch(49% 0.0682 167.3)",
+          "oklch(61% 0.0682 167.3)",
+          "oklch(72% 0.0614 167.3)",
+          "oklch(84% 0.0464 167.3)",
+          "oklch(95% 0.0191 167.3)"
+        ]
+      },
+      "accent-strong": {
+        "role": "primary",
+        "displayName": "Menta al pasar el puntero",
+        "tonalRamp": [
+          "oklch(15% 0.0192 169.4)",
+          "oklch(26% 0.0372 169.4)",
+          "oklch(38% 0.0498 169.4)",
+          "oklch(49% 0.0600 169.4)",
+          "oklch(61% 0.0600 169.4)",
+          "oklch(72% 0.0540 169.4)",
+          "oklch(84% 0.0408 169.4)",
+          "oklch(95% 0.0168 169.4)"
+        ]
+      },
+      "accent-ink": {
+        "role": "primary",
+        "displayName": "Texto sobre menta",
+        "tonalRamp": [
+          "oklch(15% 0.0109 169.8)",
+          "oklch(26% 0.0211 169.8)",
+          "oklch(38% 0.0282 169.8)",
+          "oklch(49% 0.0340 169.8)",
+          "oklch(61% 0.0340 169.8)",
+          "oklch(72% 0.0306 169.8)",
+          "oklch(84% 0.0231 169.8)",
+          "oklch(95% 0.0095 169.8)"
+        ]
+      },
+      "warn": {
+        "role": "warning",
+        "displayName": "Ámbar de aviso",
+        "tonalRamp": [
+          "oklch(15% 0.0264 75.9)",
+          "oklch(26% 0.0511 75.9)",
+          "oklch(38% 0.0685 75.9)",
+          "oklch(49% 0.0825 75.9)",
+          "oklch(61% 0.0825 75.9)",
+          "oklch(72% 0.0742 75.9)",
+          "oklch(84% 0.0561 75.9)",
+          "oklch(95% 0.0231 75.9)"
+        ]
+      },
+      "error": {
+        "role": "error",
+        "displayName": "Salmón de error",
+        "tonalRamp": [
+          "oklch(15% 0.0262 32.1)",
+          "oklch(26% 0.0507 32.1)",
+          "oklch(38% 0.0679 32.1)",
+          "oklch(49% 0.0818 32.1)",
+          "oklch(61% 0.0818 32.1)",
+          "oklch(72% 0.0736 32.1)",
+          "oklch(84% 0.0556 32.1)",
+          "oklch(95% 0.0229 32.1)"
+        ]
+      },
+      "composer": {
+        "role": "neutral",
+        "displayName": "Fondo del compositor",
+        "tonalRamp": [
+          "oklch(15% 0.0056 177.8)",
+          "oklch(26% 0.0109 177.8)",
+          "oklch(38% 0.0145 177.8)",
+          "oklch(49% 0.0175 177.8)",
+          "oklch(61% 0.0175 177.8)",
+          "oklch(72% 0.0158 177.8)",
+          "oklch(84% 0.0119 177.8)",
+          "oklch(95% 0.0049 177.8)"
+        ]
+      },
+      "count": {
+        "role": "neutral",
+        "displayName": "Fondo del contador",
+        "tonalRamp": [
+          "oklch(15% 0.0099 169.9)",
+          "oklch(26% 0.0193 169.9)",
+          "oklch(38% 0.0258 169.9)",
+          "oklch(49% 0.0311 169.9)",
+          "oklch(61% 0.0311 169.9)",
+          "oklch(72% 0.0280 169.9)",
+          "oklch(84% 0.0211 169.9)",
+          "oklch(95% 0.0087 169.9)"
+        ]
+      },
+      "approval": {
+        "role": "warning",
+        "displayName": "Fondo de aprobación",
+        "tonalRamp": [
+          "oklch(15% 0.0042 87.6)",
+          "oklch(26% 0.0082 87.6)",
+          "oklch(38% 0.0110 87.6)",
+          "oklch(49% 0.0132 87.6)",
+          "oklch(61% 0.0132 87.6)",
+          "oklch(72% 0.0119 87.6)",
+          "oklch(84% 0.0090 87.6)",
+          "oklch(95% 0.0037 87.6)"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "title": {
+        "displayName": "Título de vista",
+        "purpose": "Pantalla de bienvenida y páginas de ajustes."
+      },
+      "body": {
+        "displayName": "Texto de interfaz",
+        "purpose": "Controles, conversación y navegación."
+      },
+      "label": {
+        "displayName": "Etiqueta de campo",
+        "purpose": "Identifica los campos de los formularios."
+      },
+      "button": {
+        "displayName": "Acción",
+        "purpose": "Etiqueta de botones primarios y secundarios."
+      },
+      "code": {
+        "displayName": "Código",
+        "purpose": "Contenido del editor y números de línea."
+      },
+      "count": {
+        "displayName": "Contador",
+        "purpose": "Número de archivos modificados en el inspector."
+      },
+      "metadata": {
+        "displayName": "Metadatos técnicos",
+        "purpose": "Rutas del diff, cifras de cuota y estado del editor."
+      }
+    },
+    "shadows": [
+      {
+        "name": "projects-overlay",
+        "value": "10px 0 24px #080f0da0",
+        "purpose": "Sombra interior del panel de proyectos superpuesto."
+      },
+      {
+        "name": "inspector-overlay",
+        "value": "-10px 0 24px #080f0da0",
+        "purpose": "Sombra interior del inspector superpuesto."
+      }
+    ],
+    "motion": [
+      {
+        "name": "control-transition",
+        "value": "150ms ease-out",
+        "purpose": "Transición de fondo, borde y texto al interactuar con controles."
+      },
+      {
+        "name": "reduced-motion",
+        "value": "0s",
+        "purpose": "Duración de transiciones con prefers-reduced-motion."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "compact-columns",
+        "value": "1120px"
+      },
+      {
+        "name": "inspector-with-projects-overlay",
+        "value": "940px"
+      },
+      {
+        "name": "projects-overlay",
+        "value": "820px"
+      },
+      {
+        "name": "inspector-overlay",
+        "value": "620px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Botón principal",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Acción principal de la vista.",
+      "html": "<button type=\"button\" class=\"ds-primary\"><svg aria-hidden=\"true\" width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M12 10v6\"/><path d=\"M9 13h6\"/><path d=\"M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.7-.9l-.8-1.2A2 2 0 0 0 7.9 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z\"/></svg> Add project</button>",
+      "css": ".ds-primary { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 34px; padding: 0 10px; border-radius: 7px; font: 620 13px -apple-system, BlinkMacSystemFont, \"Segoe UI\", sans-serif; color: var(--accent-ink, #122a22); background: var(--accent, #a4dec6); border: 1px solid var(--accent, #a4dec6); cursor: pointer; transition: background-color var(--ease, 150ms ease-out), border-color var(--ease, 150ms ease-out), color var(--ease, 150ms ease-out); } .ds-primary:hover:not(:disabled) { background: var(--accent-strong, #b7ebd7); border-color: var(--accent-strong, #b7ebd7); } .ds-primary:focus-visible { outline: 2px solid var(--accent, #a4dec6); outline-offset: 3px; } .ds-primary:disabled { cursor: default; opacity: .53; }"
+    },
+    {
+      "name": "Botón secundario",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "Acción auxiliar junto al contenido.",
+      "html": "<button type=\"button\" class=\"ds-secondary\">Refresh usage</button>",
+      "css": ".ds-secondary { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 34px; padding: 0 10px; border-radius: 7px; font: 620 13px -apple-system, BlinkMacSystemFont, \"Segoe UI\", sans-serif; color: var(--text, #e0e8e4); background: var(--control, #202b29); border: 1px solid var(--line-strong, #3c504a); cursor: pointer; transition: background-color var(--ease, 150ms ease-out), border-color var(--ease, 150ms ease-out), color var(--ease, 150ms ease-out); } .ds-secondary:hover:not(:disabled) { background: var(--hover, #283633); } .ds-secondary:focus-visible { outline: 2px solid var(--accent, #a4dec6); outline-offset: 3px; } .ds-secondary:disabled { cursor: default; opacity: .53; }"
+    },
+    {
+      "name": "Botón de texto",
+      "kind": "button",
+      "refersTo": "button-text",
+      "description": "Acción directa disponible junto a otras opciones.",
+      "html": "<button type=\"button\" class=\"ds-text-button\">Manage account</button>",
+      "css": ".ds-text-button { min-height: 30px; padding: 0 7px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--accent, #a4dec6); font: 400 13px -apple-system, BlinkMacSystemFont, \"Segoe UI\", sans-serif; white-space: nowrap; cursor: pointer; transition: background-color var(--ease, 150ms ease-out), border-color var(--ease, 150ms ease-out), color var(--ease, 150ms ease-out); } .ds-text-button:hover:not(:disabled) { background: var(--control, #202b29); color: var(--text, #e0e8e4); } .ds-text-button:focus-visible { outline: 2px solid var(--accent, #a4dec6); outline-offset: 3px; } .ds-text-button:disabled { cursor: default; opacity: .53; }"
+    },
+    {
+      "name": "Campo de texto",
+      "kind": "input",
+      "refersTo": "input-text",
+      "description": "Nombre de un perfil de cuenta.",
+      "html": "<label class=\"ds-field-label\">Profile name<input class=\"ds-input\" placeholder=\"e.g. Personal\" autocomplete=\"off\"></label>",
+      "css": ".ds-field-label { display: flex; flex-direction: column; gap: 6px; max-width: 280px; color: var(--text, #e0e8e4); font: 630 12px -apple-system, BlinkMacSystemFont, \"Segoe UI\", sans-serif; } .ds-input { min-height: 30px; padding: 5px 7px; border: 1px solid var(--line-input, #6b8278); border-radius: 6px; background: var(--control, #202b29); color: var(--text, #e0e8e4); caret-color: var(--accent, #a4dec6); font: 400 13px -apple-system, BlinkMacSystemFont, \"Segoe UI\", sans-serif; transition: background-color var(--ease, 150ms ease-out), border-color var(--ease, 150ms ease-out), color var(--ease, 150ms ease-out); } .ds-input::placeholder { color: var(--muted, #9baa9f); } .ds-input:hover { border-color: var(--accent, #a4dec6); } .ds-input:focus-visible { outline: 2px solid var(--accent, #a4dec6); outline-offset: 3px; }"
+    },
+    {
+      "name": "Pestañas del inspector",
+      "kind": "nav",
+      "refersTo": "inspector-tabs",
+      "description": "Alternan entre los archivos y los cambios de Git.",
+      "html": "<nav class=\"ds-tabs\" aria-label=\"Inspector\"><button type=\"button\" class=\"ds-tab\" aria-pressed=\"false\">Files</button><button type=\"button\" class=\"ds-tab\" aria-pressed=\"true\">Changes</button></nav>",
+      "css": ".ds-tabs { display: inline-flex; gap: 4px; height: 42px; background: var(--panel, #151e1d); border-bottom: 1px solid var(--line, #2b3a36); } .ds-tab { padding: 0 8px; border: 0; border-bottom: 2px solid transparent; color: var(--muted, #9baa9f); background: transparent; font: 400 13px -apple-system, BlinkMacSystemFont, \"Segoe UI\", sans-serif; cursor: pointer; transition: background-color var(--ease, 150ms ease-out), border-color var(--ease, 150ms ease-out), color var(--ease, 150ms ease-out); } .ds-tab[aria-pressed=\"true\"] { color: var(--accent, #a4dec6); border-bottom-color: var(--accent, #a4dec6); } .ds-tab:hover { color: var(--text, #e0e8e4); background: var(--control, #202b29); } .ds-tab:focus-visible { outline: 2px solid var(--accent, #a4dec6); outline-offset: 3px; }"
+    },
+    {
+      "name": "Proyecto seleccionado",
+      "kind": "nav",
+      "refersTo": "project-row-selected",
+      "description": "Identifica la carpeta de trabajo activa.",
+      "html": "<button type=\"button\" class=\"ds-project-row\" aria-current=\"true\"><svg aria-hidden=\"true\" width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M6 14l1.5-2.9A2 2 0 0 1 9.3 10H20a2 2 0 0 1 1.9 2.6l-1.6 5A2 2 0 0 1 18.4 19H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v2\"/></svg><span>Notebook</span></button>",
+      "css": ".ds-project-row { display: flex; align-items: center; gap: 8px; width: min(100%, 215px); min-height: 32px; padding: 4px 8px; text-align: left; background: transparent; border: 1px solid transparent; border-radius: 6px; color: var(--text, #e0e8e4); font: 600 13px -apple-system, BlinkMacSystemFont, \"Segoe UI\", sans-serif; cursor: pointer; transition: background-color var(--ease, 150ms ease-out), border-color var(--ease, 150ms ease-out), color var(--ease, 150ms ease-out); } .ds-project-row:hover { background: var(--control, #202b29); } .ds-project-row[aria-current=\"true\"] { background: var(--selected, #233832); border-color: #334940; color: var(--accent, #a4dec6); } .ds-project-row span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; } .ds-project-row:focus-visible { outline: 2px solid var(--accent, #a4dec6); outline-offset: 3px; }"
+    },
+    {
+      "name": "Contador de cambios",
+      "kind": "chip",
+      "refersTo": "change-count",
+      "description": "Número de archivos modificados en la pestaña Cambios.",
+      "html": "<span class=\"ds-count\" aria-label=\"1 file changed\">1</span>",
+      "css": ".ds-count { font: 10px var(--mono, \"SFMono-Regular\", Consolas, \"Liberation Mono\", monospace); color: var(--accent, #a4dec6); background: #2b4139; padding: 2px 4px; border-radius: 4px; }"
+    },
+    {
+      "name": "Solicitud de aprobación",
+      "kind": "card",
+      "refersTo": "approval-card",
+      "description": "Describe una acción y reúne sus opciones de respuesta.",
+      "html": "<aside class=\"ds-approval\" aria-label=\"Approve command\"><h3 class=\"ds-approval-title\"><svg aria-hidden=\"true\" width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"12\" cy=\"12\" r=\"10\"/><path d=\"M12 8v4\"/><path d=\"M12 16h.01\"/></svg> Approve command</h3><pre class=\"ds-approval-command\">git status</pre><div class=\"ds-approval-actions\"><button type=\"button\" class=\"ds-approval-secondary\">Decline</button><button type=\"button\" class=\"ds-approval-primary\">Approve once</button></div></aside>",
+      "css": ".ds-approval { max-width: 380px; border: 1px solid #5b4b36; border-radius: 8px; background: #2a2720; color: var(--text, #e0e8e4); padding: 12px; font: 400 13px/1.55 -apple-system, BlinkMacSystemFont, \"Segoe UI\", sans-serif; } .ds-approval-title { display: flex; align-items: center; gap: 7px; color: var(--warn, #e5bf89); font-size: 13px; margin: 0; } .ds-approval-command { background: var(--rail, #111918); border-radius: 6px; padding: 9px 11px; margin: 7px 0 0; font: 12px var(--mono, \"SFMono-Regular\", Consolas, \"Liberation Mono\", monospace); } .ds-approval-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 7px; margin-top: 7px; } .ds-approval-secondary { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 34px; padding: 0 10px; border-radius: 7px; font: 620 13px -apple-system, BlinkMacSystemFont, \"Segoe UI\", sans-serif; color: var(--text, #e0e8e4); background: var(--control, #202b29); border: 1px solid var(--line-strong, #3c504a); cursor: pointer; transition: background-color var(--ease, 150ms ease-out), border-color var(--ease, 150ms ease-out), color var(--ease, 150ms ease-out); } .ds-approval-secondary:hover:not(:disabled) { background: var(--hover, #283633); } .ds-approval-secondary:focus-visible { outline: 2px solid var(--accent, #a4dec6); outline-offset: 3px; } .ds-approval-secondary:disabled { cursor: default; opacity: .53; } .ds-approval-primary { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 34px; padding: 0 10px; border-radius: 7px; font: 620 13px -apple-system, BlinkMacSystemFont, \"Segoe UI\", sans-serif; color: var(--accent-ink, #122a22); background: var(--accent, #a4dec6); border: 1px solid var(--accent, #a4dec6); cursor: pointer; transition: background-color var(--ease, 150ms ease-out), border-color var(--ease, 150ms ease-out), color var(--ease, 150ms ease-out); } .ds-approval-primary:hover:not(:disabled) { background: var(--accent-strong, #b7ebd7); border-color: var(--accent-strong, #b7ebd7); } .ds-approval-primary:focus-visible { outline: 2px solid var(--accent, #a4dec6); outline-offset: 3px; } .ds-approval-primary:disabled { cursor: default; opacity: .53; }"
+    },
+    {
+      "name": "Compositor de conversación",
+      "kind": "custom",
+      "refersTo": "composer",
+      "description": "Campo de mensaje con cuenta, modelo y acción de envío.",
+      "html": "<div class=\"ds-composer\"><textarea class=\"ds-message\" aria-label=\"Message to Codex\" placeholder=\"Write a message to Codex…\"></textarea><div class=\"ds-composer-actions\"><div class=\"ds-composer-options\"><span class=\"ds-account-wrap\"><select class=\"ds-composer-account\" aria-label=\"Codex account\"><option>Personal</option></select><svg aria-hidden=\"true\" width=\"13\" height=\"13\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\"><path d=\"m6 9 6 6 6-6\"/></svg></span><button type=\"button\" class=\"ds-model\" aria-haspopup=\"dialog\">Default model<svg aria-hidden=\"true\" width=\"13\" height=\"13\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\"><path d=\"m6 9 6 6 6-6\"/></svg></button></div><button type=\"button\" class=\"ds-send\" aria-label=\"Send message\"><svg aria-hidden=\"true\" width=\"19\" height=\"19\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"m5 12 7-7 7 7\"/><path d=\"M12 19V5\"/></svg></button></div></div>",
+      "css": ".ds-composer { max-width: 420px; border: 1px solid var(--line-input, #6b8278); border-radius: 12px; background: #1c2825; padding: 10px; font: 400 13px -apple-system, BlinkMacSystemFont, \"Segoe UI\", sans-serif; } .ds-composer:focus-within { border-color: #719585; } .ds-message { box-sizing: border-box; display: block; width: 100%; min-height: 60px; padding: 3px 4px 7px; border: 0; background: transparent; color: var(--text, #e0e8e4); caret-color: var(--accent, #a4dec6); resize: vertical; font: 400 13px/1.5 -apple-system, BlinkMacSystemFont, \"Segoe UI\", sans-serif; } .ds-message::placeholder { color: var(--muted, #9baa9f); } .ds-message:focus { outline: none; } .ds-composer-actions { display: flex; align-items: center; justify-content: space-between; gap: 7px; } .ds-model { color: var(--muted, #9baa9f); font-size: 12px; } .ds-send { display: inline-grid; place-items: center; width: 33px; height: 33px; padding: 0; border: 1px solid var(--accent, #a4dec6); border-radius: 7px; background: var(--accent, #a4dec6); color: var(--accent-ink, #122a22); cursor: pointer; transition: background-color var(--ease, 150ms ease-out), border-color var(--ease, 150ms ease-out), color var(--ease, 150ms ease-out); } .ds-send:hover:not(:disabled) { background: var(--accent-strong, #b7ebd7); border-color: var(--accent-strong, #b7ebd7); } .ds-send:focus-visible { outline: 2px solid var(--accent, #a4dec6); outline-offset: 3px; } .ds-send:disabled { cursor: default; opacity: .53; } .ds-composer-options { display: flex; align-items: center; gap: 7px; min-width: 0; } .ds-account-wrap { display: inline-flex; position: relative; align-items: center; } .ds-account-wrap > svg { position: absolute; right: 5px; pointer-events: none; color: var(--muted, #9baa9f); } .ds-composer-account, .ds-model { min-height: 28px; appearance: none; color: var(--text, #e0e8e4); background: transparent; padding: 4px 5px; border: 0; border-radius: 6px; font: inherit; font-size: 12px; } .ds-composer-account { padding-right: 22px; } .ds-model { display: inline-flex; align-items: center; gap: 5px; } .ds-model svg { color: var(--muted, #9baa9f); }"
+    }
+  ],
+  "narrative": {
+    "northStar": "Mesa de trabajo en carbón y menta",
+    "overview": "El carbón verdoso distingue las zonas de trabajo. La menta señala dónde actuar y qué está seleccionado. Los controles compactos dejan sitio para leer conversaciones, editar archivos y revisar cambios.",
+    "keyCharacteristics": [
+      "Paneles definidos por tono y bordes finos.",
+      "Controles y mensajes en inglés.",
+      "Rutas, código, diffs y cifras de cuota en monoespaciada."
+    ],
+    "dos": [
+      "Usa menta en la acción principal, la selección y el foco de teclado.",
+      "Conserva los prefijos de línea al mostrar un diff.",
+      "Identifica la acción solicitada antes de ofrecer los controles de aprobación."
+    ]
+  }
+}
