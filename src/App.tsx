@@ -30,7 +30,7 @@ import { Editor, draftContent, isDirty, makeDraft } from './Editor'
 import type { Draft } from './Editor'
 import {
   addProject, archiveProject, available, chooseFolder, codex, createProjectGroup, errorMessage, getStandaloneFolder, getWorkspace,
-  gitChanges, moveProject, onCloseTab, onCodex, openFileExternally, openWebLink, removeProjectGroup, renameProjectGroup, readFile, revealProjectItem,
+  gitChanges, moveProject, moveToTrash, onCloseTab, onCodex, openFileExternally, openWebLink, removeProjectGroup, renameProjectGroup, readFile, revealProjectItem,
   saveFile, savePermissionMode, setProjectGroupDefaultAccount, setProjectGroupModelDefaults, updateChat,
 } from './api'
 import type { Account, Changes, Chat, CodexEvent, History, Model, ModelSettings, PermissionMode, Profile, Project, ProjectGroup, Quota, Skill, Turn, Workspace, WorkspaceFolder } from './api'
@@ -101,6 +101,8 @@ export default function App() {
   const projectsWidth = usePanelWidth('projects')
   const inspectorWidth = usePanelWidth('inspector')
   const closingFile = useRef(false)
+  const openingFiles = useRef(new Set<{ key: string }>())
+  const trashingFile = useRef<(key: string) => boolean>(null)
   const currentEditingKey = useRef(editingKey)
   const accountRefresh = useRef<Record<string, number>>({})
   const dirtyRef = useRef(false)
@@ -878,6 +880,9 @@ export default function App() {
     if (folderId === undefined) return
     const id = folderId
     const key = `${scopeKey}:${path}`
+    if (trashingFile.current?.(key)) return
+    const request = { key }
+    openingFiles.current.add(request)
     setFileOpenError(undefined)
     setEditorError('')
     try {
@@ -898,6 +903,7 @@ export default function App() {
         setWorkView('editor')
       }
     } catch (value) { report(value) }
+    finally { openingFiles.current.delete(request) }
   }, [drafts, folderId, report, scopeKey])
 
   const openLink = useCallback((link: ChatLink) => {
@@ -926,6 +932,37 @@ export default function App() {
       setFileOpenError(current => current === fileOpenError ? undefined : current)
     } catch (value) { report(value) }
     finally { setOpeningExternalFile(false) }
+  }
+
+  async function trashFile(path: string) {
+    if (folderId === undefined || trashingFile.current) return false
+    const key = `${scopeKey}:${path}`
+    const affected = (candidate: string) => candidate === key || candidate.startsWith(key + '/')
+    if (affected(savingKey) || [...openingFiles.current].some(request => affected(request.key))) {
+      report('Wait for the file to finish opening or saving before moving it to the Trash.')
+      return false
+    }
+
+    trashingFile.current = affected
+    try {
+      const unsaved = Object.entries(drafts).some(([key, draft]) => affected(key) && isDirty(draft))
+      const warning = unsaved ? '\n\nUnsaved editor changes will be discarded.' : ''
+      if (!await ask(`Move “${path}” to the Trash?${warning}`, {
+        title: 'Move to Trash', kind: 'warning', okLabel: 'Move to Trash', cancelLabel: 'Cancel',
+      })) return false
+
+      await moveToTrash(folderId, path)
+      setDrafts(current => Object.fromEntries(Object.entries(current).filter(([key]) => !affected(key))))
+      setFileOpenError(current => current?.projectId === folderId && affected(`${scopeKey}:${current.path}`) ? undefined : current)
+      if (affected(currentEditingKey.current)) {
+        setEditingKey('')
+        setWorkView('chat')
+      }
+      return true
+    } catch (value) {
+      report(value)
+      return false
+    } finally { trashingFile.current = null }
   }
 
   async function closeFile() {
@@ -974,7 +1011,7 @@ export default function App() {
   }, [report])
 
   async function writeFile() {
-    if (!draft || savingKey || folderId === undefined) return
+    if (!draft || savingKey || folderId === undefined || trashingFile.current?.(editingKey)) return
     const key = editingKey
     setEditorError('')
     setSavingKey(key)
@@ -1215,7 +1252,11 @@ export default function App() {
           </div>
         </div>}
         {workView === 'editor' && draft ? <Editor key={editingKey} draft={draft} position={editorPosition} saving={savingKey === editingKey} error={editorError}
-          onChange={value => setDrafts(old => ({ ...old, [editingKey]: { ...old[editingKey], value } }))}
+          onChange={value => {
+            if (!trashingFile.current?.(editingKey)) {
+              setDrafts(old => old[editingKey] ? { ...old, [editingKey]: { ...old[editingKey], value } } : old)
+            }
+          }}
           onSave={() => void writeFile()} onReload={() => void openFile(draft.path, undefined, true)}/>
         : <Conversation folder={folder} standalone={standalone} chat={chat} thread={thread} profiles={workspace.accounts} profileId={profileId} online={online}
           models={modelCatalog[profileId] ?? []} modelSettings={modelSettings} permissionMode={permissionMode}
@@ -1241,6 +1282,7 @@ export default function App() {
         }} onClose={closeInspector} turnDiff={thread.diff} inactive={projectsOverlay}
         bindMenu={context.bind} copyPath={path => void copyText(path)}
         reveal={path => { if (folderId !== undefined) void revealProjectItem(folderId, path).catch(report) }}
+        moveToTrash={macTitleBar ? trashFile : undefined}
         resizeHandle={<PanelResizer panel="inspector" size={panels.inspector} onResize={inspectorWidth.update}/>}/>
     </Activity>}
 
