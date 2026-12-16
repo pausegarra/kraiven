@@ -1,16 +1,17 @@
-import { useId, useLayoutEffect, useRef, useState } from 'react'
-import type { CSSProperties, KeyboardEvent } from 'react'
+import { useId, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react'
+import type { CSSProperties, KeyboardEvent, Ref } from 'react'
 import { Check, ChevronDown, Search, X } from 'lucide-react'
 import type { Model, ModelSettings } from './api'
 import { Select } from './Select'
 
 import { effortLabel, resolveModel, supportsEffort } from './model-preferences'
 
-export function ModelPicker({ models, settings, onChange, disabled }: {
+export function ModelPicker({ models, settings, onChange, disabled, openRef }: {
   models: Model[]
   settings: ModelSettings
   onChange: (settings: ModelSettings) => void
   disabled: boolean
+  openRef?: Ref<() => void>
 }) {
   const panelId = useId()
   const listId = useId()
@@ -50,11 +51,18 @@ export function ModelPicker({ models, settings, onChange, disabled }: {
     close(true)
   }
 
-  function toggle() {
-    if (open) { close(false); return }
+  function openPicker() {
+    if (disabled) return
     setQuery('')
     setActive(Math.max(0, models.findIndex(model => model.model === selected?.model)))
     setOpen(true)
+  }
+
+  useImperativeHandle(openRef, () => openPicker)
+
+  function toggle() {
+    if (open) close(false)
+    else openPicker()
   }
 
   useLayoutEffect(() => {

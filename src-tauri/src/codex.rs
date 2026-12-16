@@ -46,6 +46,16 @@ pub enum Action {
     Models {
         account_id: String,
     },
+    Skills {
+        account_id: String,
+        project_id: Option<String>,
+    },
+    ThreadCommand {
+        chat_id: String,
+        command: ThreadCommand,
+        argument: String,
+        settings: ModelSettings,
+    },
     StartChat {
         account_id: String,
         project_id: Option<String>,
@@ -60,8 +70,11 @@ pub enum Action {
         text: String,
         #[serde(default)]
         images: Vec<String>,
+        #[serde(default)]
+        skills: Vec<SkillMention>,
         client_id: String,
         settings: Option<ModelSettings>,
+        collaboration_mode: Option<CollaborationMode>,
     },
     Interrupt {
         chat_id: String,
@@ -73,6 +86,27 @@ pub enum Action {
         accepted: bool,
         answers: Option<Value>,
     },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ThreadCommand {
+    Compact,
+    Review,
+    Fork,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CollaborationMode {
+    Default,
+    Plan,
+}
+
+#[derive(Deserialize)]
+pub struct SkillMention {
+    name: String,
+    path: Option<String>,
 }
 
 impl PermissionMode {
@@ -158,6 +192,55 @@ impl Wire {
             });
         self.pending.lock().unwrap().remove(&id);
         result
+    }
+
+    fn skills(&self, cwd: &Path) -> Result<Vec<Value>> {
+        let response =
+            self.request("skills/list", json!({ "cwds": [cwd], "forceReload": true }))?;
+        let data = response["data"]
+            .as_array()
+            .ok_or("Codex returned an invalid skills list.")?;
+        Ok(data
+            .iter()
+            .filter_map(|entry| entry["skills"].as_array())
+            .flatten()
+            .filter(|skill| skill["enabled"] == true)
+            .cloned()
+            .collect())
+    }
+
+    fn skill_inputs(&self, cwd: &Path, mentions: Vec<SkillMention>) -> Result<Vec<Value>> {
+        if mentions.is_empty() {
+            return Ok(Vec::new());
+        }
+        let catalog = self.skills(cwd)?;
+        let mut input = Vec::new();
+        for mention in mentions {
+            let mut matching = catalog.iter().filter(|skill| {
+                skill["name"] == mention.name
+                    && mention
+                        .path
+                        .as_ref()
+                        .is_none_or(|path| skill["path"] == *path)
+            });
+            let Some(skill) = matching.next() else {
+                if mention.path.is_some() {
+                    return Err(format!(
+                        "${} is no longer available. Choose it again from the skills list.",
+                        mention.name
+                    ));
+                }
+                continue;
+            };
+            if matching.any(|other| other["path"] != skill["path"]) {
+                return Err(format!(
+                    "Several skills are named ${}. Choose one from the skills list.",
+                    mention.name
+                ));
+            }
+            input.push(json!({ "type": "skill", "name": skill["name"], "path": skill["path"] }));
+        }
+        Ok(input)
     }
 
     fn history_pages(&self, method: &str, mut params: Value) -> Result<Vec<Value>> {
@@ -398,7 +481,8 @@ fn display_item(mut item: Value) -> Option<Value> {
         | "collabAgentToolCall"
         | "webSearch"
         | "imageGeneration"
-        | "imageView" => {}
+        | "imageView"
+        | "contextCompaction" => {}
         _ => return None,
     }
     let generated = kind == "imageGeneration";
@@ -562,10 +646,29 @@ impl Session {
             turn_start: Mutex::default(),
         };
         session.wire.request("initialize", json!({
-            "clientInfo": {"name": "kraiven", "title": "Kraiven", "version": env!("CARGO_PKG_VERSION")}
+            "clientInfo": {"name": "kraiven", "title": "Kraiven", "version": env!("CARGO_PKG_VERSION")},
+            "capabilities": { "experimentalApi": true, "requestAttestation": false }
         }))?;
         session.wire.write(&json!({ "method": "initialized" }))?;
         Ok(session)
+    }
+
+    fn resume(&self, id: &str, cwd: &Path, mode: PermissionMode) -> Result<()> {
+        if !self.loaded.lock().unwrap().contains(id) {
+            self.wire.request("thread/resume", json!({
+                "threadId": id, "cwd": cwd, "excludeTurns": true,
+                "approvalPolicy": mode.approval_policy(), "approvalsReviewer": mode.reviewer(), "sandbox": mode.sandbox()
+            }))?;
+            self.loaded.lock().unwrap().insert(id.into());
+        }
+        Ok(())
+    }
+
+    fn require_idle(&self, id: &str) -> Result<()> {
+        if self.wire.active.lock().unwrap().contains_key(id) {
+            return Err("A task is already running in this chat.".into());
+        }
+        Ok(())
     }
 
     fn stop(&self) {
@@ -825,6 +928,83 @@ impl Codex {
                 let session = self.authenticated(app, store, &account_id)?;
                 session.wire.request("model/list", json!({ "limit": 100 }))
             }
+            Action::Skills {
+                account_id,
+                project_id,
+            } => {
+                let cwd = files::root(&store.workspace_dir(project_id.as_deref())?)?;
+                let session = self.authenticated(app, store, &account_id)?;
+                Ok(json!(session.wire.skills(&cwd)?))
+            }
+            Action::ThreadCommand {
+                chat_id,
+                command,
+                argument,
+                settings,
+            } => {
+                let chat = store.chat(&chat_id)?;
+                if chat.archived {
+                    return Err("Restore this chat before running commands.".into());
+                }
+                let cwd = files::root(&store.workspace_dir(chat.project_id.as_deref())?)?;
+                let session = self.authenticated(app, store, &chat.account_id)?;
+                let _gate = session.turn_start.lock().unwrap();
+                session.require_idle(&chat_id)?;
+                let mode = store.permission_mode();
+                match command {
+                    ThreadCommand::Compact => {
+                        session.resume(&chat_id, &cwd, mode)?;
+                        session
+                            .wire
+                            .request("thread/compact/start", json!({ "threadId": chat_id }))
+                    }
+                    ThreadCommand::Review => {
+                        session.resume(&chat_id, &cwd, mode)?;
+                        session.wire.request("thread/settings/update", json!({
+                            "threadId": chat_id, "model": settings.model, "effort": settings.effort,
+                            "approvalPolicy": mode.approval_policy(), "approvalsReviewer": mode.reviewer(),
+                            "sandboxPolicy": mode.turn_sandbox(&cwd)
+                        }))?;
+                        let target = if argument.trim().is_empty() {
+                            json!({ "type": "uncommittedChanges" })
+                        } else {
+                            json!({ "type": "custom", "instructions": argument })
+                        };
+                        let mut response = session.wire.request(
+                            "review/start",
+                            json!({
+                                "threadId": chat_id, "target": target, "delivery": "inline"
+                            }),
+                        )?;
+                        keep_display_items(&mut response["turn"]);
+                        Ok(response)
+                    }
+                    ThreadCommand::Fork => {
+                        let response = session.wire.request("thread/fork", json!({
+                            "threadId": chat_id, "cwd": cwd, "excludeTurns": true,
+                            "approvalPolicy": mode.approval_policy(), "approvalsReviewer": mode.reviewer(),
+                            "sandbox": mode.sandbox()
+                        }))?;
+                        let id = response["thread"]["id"]
+                            .as_str()
+                            .ok_or("Codex did not return a forked chat.")?
+                            .to_owned();
+                        let fork = Chat {
+                            id,
+                            title: format!("Fork of {}", chat.title)
+                                .chars()
+                                .take(100)
+                                .collect(),
+                            ..chat
+                        };
+                        session.loaded.lock().unwrap().insert(fork.id.clone());
+                        store.update(|data| {
+                            data.chats.push(fork.clone());
+                            Ok(json!({ "chat": fork }))
+                        })
+                    }
+                }
+            }
             Action::StartChat {
                 account_id,
                 project_id,
@@ -893,10 +1073,12 @@ impl Codex {
                 chat_id,
                 text,
                 images,
+                skills,
                 client_id,
                 settings,
+                collaboration_mode,
             } => {
-                let input = chat_images::turn_input(text, images)?;
+                let mut input = chat_images::turn_input(text, images)?;
                 let mut chat = store.chat(&chat_id)?;
                 if chat.archived {
                     return Err("Restore this chat before sending a message.".into());
@@ -907,17 +1089,10 @@ impl Codex {
                 if self.account(store, &chat.account_id, &session)?.is_null() {
                     return Err("Connect the account for this chat to continue.".into());
                 }
-                if session.wire.active.lock().unwrap().contains_key(&chat_id) {
-                    return Err("A task is already running in this chat.".into());
-                }
+                session.require_idle(&chat_id)?;
                 let mode = store.permission_mode();
-                if !session.loaded.lock().unwrap().contains(&chat_id) {
-                    session.wire.request("thread/resume", json!({
-                        "threadId": chat_id, "cwd": cwd, "excludeTurns": true,
-                        "approvalPolicy": mode.approval_policy(), "approvalsReviewer": mode.reviewer(), "sandbox": mode.sandbox()
-                    }))?;
-                    session.loaded.lock().unwrap().insert(chat_id.clone());
-                }
+                input.extend(session.wire.skill_inputs(&cwd, skills)?);
+                session.resume(&chat_id, &cwd, mode)?;
                 let selected = settings.is_some();
                 let mut next = settings.unwrap_or_else(|| chat.settings.clone());
                 if next.model.is_none() {
@@ -943,17 +1118,29 @@ impl Codex {
                 } else {
                     None
                 };
-                let mut response = session.wire.request(
-                    "turn/start",
-                    json!({
-                        "threadId": chat_id, "clientUserMessageId": client_id,
-                        "input": input,
-                        "model": model, "effort": chat.settings.effort,
-                        "serviceTierForTurn": chat.settings.service_tier,
-                        "approvalPolicy": mode.approval_policy(), "approvalsReviewer": mode.reviewer(),
-                        "sandboxPolicy": mode.turn_sandbox(&cwd),
-                    }),
-                )?;
+                let mut params = json!({
+                    "threadId": chat_id, "clientUserMessageId": client_id,
+                    "input": input,
+                    "model": model, "effort": chat.settings.effort,
+                    "serviceTierForTurn": chat.settings.service_tier,
+                    "approvalPolicy": mode.approval_policy(), "approvalsReviewer": mode.reviewer(),
+                    "sandboxPolicy": mode.turn_sandbox(&cwd),
+                });
+                if let Some(collaboration_mode) = collaboration_mode {
+                    let model = chat
+                        .settings
+                        .model
+                        .as_deref()
+                        .ok_or("Select a model to use Plan mode.")?;
+                    params["collaborationMode"] = json!({
+                        "mode": match collaboration_mode {
+                            CollaborationMode::Default => "default",
+                            CollaborationMode::Plan => "plan",
+                        },
+                        "settings": { "model": model, "reasoning_effort": chat.settings.effort, "developer_instructions": null }
+                    });
+                }
+                let mut response = session.wire.request("turn/start", params)?;
                 keep_display_items(&mut response["turn"]);
                 Ok(json!({ "turn": response["turn"], "chat": store.chat(&chat_id)? }))
             }

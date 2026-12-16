@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ArrowUp, CircleAlert, FolderPlus, Paperclip, Square, X } from 'lucide-react'
-import type { Chat, CodexEvent, Model, ModelSettings, PermissionMode, Profile, WorkspaceFolder } from './api'
+import type { Chat, CodexEvent, Model, ModelSettings, PermissionMode, Profile, Skill, WorkspaceFolder } from './api'
 import type { ChatLink } from './chat-links'
 import { Mark } from './BrandMark'
 import { ChatTurn, UserMessage } from './ChatTurn'
@@ -11,6 +11,7 @@ import type { ContextUsage } from './context-window'
 import { ModelPicker } from './ModelPicker'
 import { PermissionSelector } from './PermissionSelector'
 import { Select } from './Select'
+import { slashCommand, useComposerSuggestions } from './ComposerSuggestions'
 import type { Thread } from './thread'
 
 type Answers = Record<string, { answers: string[] }>
@@ -58,7 +59,7 @@ function Approval({ event, respond }: { event: CodexEvent; respond: (event: Code
 
 export function Conversation({ folder, standalone, chat, thread, profiles, profileId, online, models, modelSettings, permissionMode, input, pending, historyLoading, historyError, retryHistory,
   attachments, readingAttachments, addAttachments, removeAttachment, supportsImages, contextUsage,
-  setProfile, setModel, setPermissionMode, setInput, send, stop, addProject, newStandaloneChat, openAccounts, showArchives, respond, openFile, openLink }: {
+  setProfile, setModel, setPermissionMode, setInput, send, planMode, stop, addProject, newStandaloneChat, openAccounts, showArchives, respond, openFile, openLink }: {
   folder?: WorkspaceFolder
   standalone: boolean
   chat?: Chat
@@ -83,8 +84,9 @@ export function Conversation({ folder, standalone, chat, thread, profiles, profi
   setProfile: (id: string) => void
   setModel: (settings: ModelSettings) => void
   setPermissionMode: (mode: PermissionMode) => void
-  setInput: (text: string) => void
-  send: () => void
+  setInput: (text: string, skill?: Skill) => void
+  send: (text: string) => void
+  planMode: boolean
   stop: () => void
   addProject: () => void
   newStandaloneChat: () => void
@@ -96,6 +98,8 @@ export function Conversation({ folder, standalone, chat, thread, profiles, profi
 }) {
   const timeline = useRef<HTMLDivElement>(null)
   const textarea = useRef<HTMLTextAreaElement>(null)
+  const caretAfterEdit = useRef<number | null>(null)
+  const openModel = useRef<(() => void) | null>(null)
   const filePicker = useRef<HTMLInputElement>(null)
   const [draggingImages, setDraggingImages] = useState(false)
   const [preview, setPreview] = useState<Attachment | null>(null)
@@ -106,6 +110,51 @@ export function Conversation({ folder, standalone, chat, thread, profiles, profi
     : thread.turnId ? 'Codex is working' : thread.queued ? 'Starting Codex' : ''
   const canSend = !pending && !thread.turnId && !historyLoading && !historyError && online && !readingAttachments
     && !!folder && !!(input.trim() || attachments.length) && (!attachments.length || supportsImages)
+  const canRunCommand = !pending && !thread.turnId && !readingAttachments
+  const modelDisabled = !online || pending || !!thread.turnId || !models.length
+
+  function editInput(value: string, caret: number, skill?: Skill) {
+    caretAfterEdit.current = caret
+    setInput(value, skill)
+    // Applying a choice can leave the text unchanged, for example when it already ends in a space.
+    const area = textarea.current
+    if (area && value === input) {
+      caretAfterEdit.current = null
+      area.focus()
+      area.setSelectionRange(caret, caret)
+      suggestions.updateCaret(area)
+    }
+  }
+
+  function submit(text: string) {
+    const command = slashCommand(text)
+    if (canRunCommand && !attachments.length && !command?.argument) {
+      if (command?.name === 'skills') {
+        editInput('$', 1)
+        return
+      }
+      if (command?.name === 'model' && !modelDisabled) {
+        setInput('')
+        openModel.current?.()
+        return
+      }
+    }
+    if (command ? canRunCommand : canSend) send(text)
+  }
+
+  const suggestions = useComposerSuggestions({
+    input, scope: JSON.stringify([folder?.id, chat?.id, profileId]), projectId: folder?.id ?? null,
+    profileId, online, enabled: !!folder && !chat?.archived && canRunCommand, existing: !!chat,
+    selectSkill: (skill, start, end) => {
+      const suffix = input.slice(end)
+      const mention = `$${skill.name}${/^\s/.test(suffix) ? '' : ' '}`
+      editInput(input.slice(0, start) + mention + suffix, start + mention.length + (/^\s/.test(suffix) ? 1 : 0), skill)
+    },
+    selectCommand: (text, complete) => {
+      if (complete || attachments.length) editInput(text + ' ', text.length + 1)
+      else submit(text)
+    },
+  })
 
   useLayoutEffect(() => {
     const area = textarea.current
@@ -113,6 +162,15 @@ export function Conversation({ folder, standalone, chat, thread, profiles, profi
     area.style.height = 'auto'
     area.style.height = `${area.scrollHeight}px`
   }, [input, chat?.id, folder?.id, chat?.archived])
+  useLayoutEffect(() => {
+    const area = textarea.current
+    const caret = caretAfterEdit.current
+    if (!area || caret === null) return
+    caretAfterEdit.current = null
+    area.focus()
+    area.setSelectionRange(caret, caret)
+    suggestions.updateCaret(area)
+  })
 
   useEffect(() => {
     if (previousChatId.current !== chat?.id) {
@@ -166,7 +224,7 @@ export function Conversation({ folder, standalone, chat, thread, profiles, profi
       {chat?.archived ? <p className="muted">Restore this chat in
         <button type="button" className="text-button" onClick={showArchives}>{standalone ? 'Standalone archives' : 'Project settings'}</button>to continue.</p> : <>
       <form className={`composer ${draggingImages ? 'dragging-images' : ''}`}
-        onSubmit={event => { event.preventDefault(); if (canSend) send() }}
+        onSubmit={event => { event.preventDefault(); submit(input) }}
         onDragOver={event => {
           if (pending || !event.dataTransfer.types.includes('Files')) return
           event.preventDefault()
@@ -197,8 +255,15 @@ export function Conversation({ folder, standalone, chat, thread, profiles, profi
         </div>}
         {readingAttachments && <p className="attachment-status" role="status">Reading images…</p>}
         {!!attachments.length && !supportsImages && <p className="attachment-status" role="status">Select a model that supports images.</p>}
-        <textarea ref={textarea} value={input} onChange={event => setInput(event.target.value)} aria-label="Message to Codex"
-          placeholder={online ? 'Write a message to Codex…' : 'Connect an account to send messages…'}
+        {suggestions.panel}
+        <textarea ref={textarea} value={input} onChange={event => {
+          setInput(event.target.value)
+          suggestions.updateCaret(event.currentTarget)
+        }} aria-label="Message to Codex" {...suggestions.attributes}
+          placeholder={online ? 'Message Codex. Type $ for skills or / for commands.' : 'Connect an account to send messages…'}
+          onFocus={event => suggestions.updateCaret(event.currentTarget)}
+          onSelect={event => suggestions.updateCaret(event.currentTarget)}
+          onBlur={suggestions.blur}
           onPaste={event => {
             const files = Array.from(event.clipboardData.files).filter(file => file.type.startsWith('image/'))
             const images = files.length ? files : Array.from(event.clipboardData.items).flatMap(item =>
@@ -208,9 +273,10 @@ export function Conversation({ folder, standalone, chat, thread, profiles, profi
             if (!pending) addAttachments(images)
           }}
           onKeyDown={event => {
+            if (suggestions.navigate(event)) return
             if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
               event.preventDefault()
-              if (canSend) send()
+              submit(input)
             }
           }}/>
         <div className="composer-footer">
@@ -227,19 +293,19 @@ export function Conversation({ folder, standalone, chat, thread, profiles, profi
                 </Select>
                 : <button className="text-button" type="button" onClick={openAccounts}>Connect account</button>}
             <ModelPicker key={chat?.id ?? profileId} models={models} settings={modelSettings} onChange={setModel}
-              disabled={!online || pending || !!thread.turnId || !models.length}/>
+              disabled={modelDisabled} openRef={openModel}/>
           </div>
           <div className="composer-controls">
             <ContextMeter usage={contextUsage}/>
             {thread.turnId ? <button className="send-button stop" type="button" title="Stop response" aria-label="Stop response" onClick={stop}><Square size={15}/></button>
               : <button className="send-button" type="submit" title="Send message" aria-label="Send message"
-                disabled={!canSend}><ArrowUp size={19}/></button>}
+                disabled={slashCommand(input) ? !canRunCommand : !canSend}><ArrowUp size={19}/></button>}
           </div>
         </div>
       </form>
       <div className="composer-note">
         {!online && profileId ? <button className="text-button" onClick={openAccounts}>Manage account</button> : <span>{permissionMode === 'full' ? 'Full access enabled for all chats' : standalone ? 'Codex works in Kraiven’s standalone folder.' : 'Codex works in the project folder.'}</span>}
-        <span><kbd>Shift + Enter</kbd> for a new line</span>
+        <span>{planMode && <strong className="composer-plan-mode">Plan mode</strong>}<kbd>Shift + Enter</kbd> for a new line</span>
       </div>
       </>}
     </div>}
