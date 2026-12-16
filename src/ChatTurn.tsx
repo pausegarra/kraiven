@@ -3,8 +3,9 @@ import type { ReactNode } from 'react'
 import { ArrowUpRight, Check, ChevronRight, Circle, Clock3, FileCode2, GitCompare, ListChecks, LoaderCircle, Wrench } from 'lucide-react'
 import Markdown, { defaultUrlTransform } from 'react-markdown'
 import type { Item } from './api'
-import { Mark } from './BrandMark'
 import { ChatImage } from './ChatImage'
+import { chatLink } from './chat-links'
+import type { ChatLink } from './chat-links'
 import { localImagePath, remoteImage } from './chat-images'
 import { DiffView } from './Inspector'
 import { userText } from './thread'
@@ -14,8 +15,7 @@ import { changedFiles } from './turn-files'
 export const UserMessage = memo(function UserMessage({ item, chatId }: { item: Item; chatId?: string }) {
   const pictures = item.content?.filter(part => part.type === 'image' || part.type === 'localImage') ?? []
   const text = userText(item)
-  return <article className="user-message">
-    <div className="message-label">You</div>
+  return <article className="user-message" aria-label="Your message">
     {text && <div className="user-text">{text}</div>}
     {!!pictures.length && <div className="message-images">
       {pictures.map((picture, index) => <ChatImage key={index} source={picture.url ?? picture.path}
@@ -24,17 +24,26 @@ export const UserMessage = memo(function UserMessage({ item, chatId }: { item: I
   </article>
 })
 
-const AgentText = memo(function AgentText({ text, chatId }: { text: string; chatId?: string }) {
+const AgentText = memo(function AgentText({ text, chatId, openLink }: {
+  text: string; chatId?: string; openLink: (link: ChatLink) => void
+}) {
   const imageLink = (url: string) => /\.(?:png|jpe?g|gif|webp)(?:[?#]|$)/i.test(url)
     && (remoteImage(url) || localImagePath(url))
   return <div className="markdown"><Markdown skipHtml
     urlTransform={(url, attr) => (
       attr === 'src' && (/^data:image\/(?:png|jpeg|gif|webp);base64,/i.test(url) || remoteImage(url) || localImagePath(url))
-      || attr === 'href' && imageLink(url)
+      || attr === 'href' && (imageLink(url) || chatLink(url))
     ) ? url : defaultUrlTransform(url)}
     components={{
-      a: ({ href, children }) => href && imageLink(href) ? <ChatImage source={href}
-        alt={typeof children === 'string' ? children : 'Image from Codex'} chatId={chatId}/> : <span className="markdown-link">{children}</span>,
+      a: ({ href, children }) => {
+        if (href && imageLink(href)) return <ChatImage source={href}
+          alt={typeof children === 'string' ? children : 'Image from Codex'} chatId={chatId}/>
+        const link = href && chatLink(href)
+        if (!link) return <span>{children}</span>
+        return <a className="markdown-link" href={href} title={link.type === 'web' ? link.url : link.path}
+          onClick={event => { event.preventDefault(); openLink(link) }}
+          onAuxClick={event => { event.preventDefault(); if (event.button === 1) openLink(link) }}>{children}</a>
+      },
       img: ({ src, alt }) => <ChatImage source={src} alt={alt || 'Image from Codex'} chatId={chatId}/>,
     }}>{text}</Markdown></div>
 })
@@ -210,12 +219,13 @@ function activityBlocks(items: Item[]) {
   return result
 }
 
-export const ChatTurn = memo(function ChatTurn({ turn, root, approvals, openFile, chatId }: {
+export const ChatTurn = memo(function ChatTurn({ turn, root, approvals, openFile, openLink, chatId }: {
   turn: TimelineTurn
   root?: string
   chatId?: string
   approvals?: ReactNode
   openFile: (path: string) => void
+  openLink: (link: ChatLink) => void
 }) {
   const running = turn.status === 'inProgress'
   const messages = turn.items.filter(item => item.type === 'agentMessage' && item.text)
@@ -250,13 +260,12 @@ export const ChatTurn = memo(function ChatTurn({ turn, root, approvals, openFile
       ? <ToolGroup key={block.id} items={block.tools} ongoing={running}/>
       : 'image' in block ? renderImage(block.image)
       : <section key={block.id} className="turn-update" aria-label={block.plan ? 'Plan' : 'Agent update'}>
-        <AgentText text={block.text} chatId={chatId}/>
+        <AgentText text={block.text} chatId={chatId} openLink={openLink}/>
       </section>)}
     {approvals}
     <ChangedFiles turn={turn} root={root} openFile={openFile}/>
     {!!final.length && <section className="agent-message turn-response" aria-label="Codex response">
-      <div className="message-label"><Mark/> Codex response</div>
-      {final.map(item => <AgentText key={item.id} text={item.text ?? ''} chatId={chatId}/>)}
+      {final.map(item => <AgentText key={item.id} text={item.text ?? ''} chatId={chatId} openLink={openLink}/>)}
       {!!responseImages.length && <div className="response-images">{responseImages.map(renderImage)}</div>}
     </section>}
   </article>

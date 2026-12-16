@@ -16,6 +16,8 @@ pub struct Project {
     pub group_id: Option<String>,
     pub default_account: Option<String>,
     #[serde(default)]
+    pub inherit_account: Option<bool>,
+    #[serde(default)]
     pub default_model: Option<String>,
     #[serde(default)]
     pub default_effort: Option<String>,
@@ -32,6 +34,8 @@ pub struct Project {
 pub struct ProjectGroup {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub default_account: Option<String>,
     pub default_model: Option<String>,
     pub default_effort: Option<String>,
 }
@@ -54,7 +58,7 @@ pub struct ModelSettings {
     pub service_tier: Option<String>,
 }
 
-#[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PermissionMode {
     #[default]
@@ -72,8 +76,6 @@ pub struct Chat {
     pub title: String,
     #[serde(default)]
     pub archived: bool,
-    #[serde(default)]
-    pub permission_mode: PermissionMode,
     #[serde(flatten)]
     pub settings: ModelSettings,
 }
@@ -85,6 +87,7 @@ pub struct Data {
     pub project_groups: Vec<ProjectGroup>,
     pub accounts: Vec<Account>,
     pub chats: Vec<Chat>,
+    pub permission_mode: PermissionMode,
 }
 
 pub struct Store {
@@ -108,6 +111,17 @@ impl Store {
 
     pub fn snapshot(&self) -> Data {
         self.data.lock().unwrap().clone()
+    }
+
+    pub fn permission_mode(&self) -> PermissionMode {
+        self.data.lock().unwrap().permission_mode
+    }
+
+    pub fn set_permission_mode(&self, mode: PermissionMode) -> Result<()> {
+        self.update(|data| {
+            data.permission_mode = mode;
+            Ok(())
+        })
     }
 
     pub fn update<T>(&self, edit: impl FnOnce(&mut Data) -> Result<T>) -> Result<T> {
@@ -219,6 +233,35 @@ pub fn message(error: impl std::fmt::Display) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn full_access_is_saved_as_an_application_preference() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("workspace.json");
+        let legacy = json!({
+            "chats": [{
+                "id": "existing", "accountId": "account", "title": "Existing chat",
+                "permissionMode": "full"
+            }]
+        });
+        fs::write(&file, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let store = Store::open(directory.path().into()).unwrap();
+        assert_eq!(store.permission_mode(), PermissionMode::Ask);
+        assert!(store.chat("existing").is_ok());
+
+        store.set_permission_mode(PermissionMode::Full).unwrap();
+        assert_eq!(store.permission_mode(), PermissionMode::Full);
+        let reopened = Store::open(directory.path().into()).unwrap();
+        assert_eq!(reopened.permission_mode(), PermissionMode::Full);
+        assert_eq!(
+            serde_json::to_value(reopened.snapshot()).unwrap()["permissionMode"],
+            "full"
+        );
+
+        reopened.set_permission_mode(PermissionMode::Auto).unwrap();
+        let reopened = Store::open(directory.path().into()).unwrap();
+        assert_eq!(reopened.permission_mode(), PermissionMode::Auto);
+    }
 
     #[test]
     fn standalone_chats_use_the_application_folder_and_preserve_project_chats() {

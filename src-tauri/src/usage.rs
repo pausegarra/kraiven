@@ -616,7 +616,6 @@ mod tests {
                     account_id: account_id.clone(),
                     title: "Test".into(),
                     archived: false,
-                    permission_mode: Default::default(),
                     settings: Default::default(),
                 });
                 Ok(())

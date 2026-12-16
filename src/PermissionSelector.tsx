@@ -22,7 +22,7 @@ export function PermissionSelector({ mode, disabled, onChange }: {
   const Icon = mode === 'full' ? ShieldAlert : mode === 'auto' ? ShieldCheck : Shield
   return <div className={'permission-control ' + (mode === 'full' ? 'full' : '')}>
     <Icon size={16} aria-hidden="true"/>
-    <Select inline aria-label="Permissions" title={descriptions[mode]} value={mode} disabled={disabled}
+    <Select inline aria-label="Global permissions" title={descriptions[mode]} value={mode} disabled={disabled}
       onChange={event => onChange(event.target.value as PermissionMode)}>
       {Object.entries(captions).map(([value, caption]) => <option key={value} value={value}>{caption}</option>)}
     </Select>

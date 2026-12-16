@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { FileCode2, RotateCw } from 'lucide-react'
+import type { FilePosition } from './chat-links'
 
 export type Draft = { path: string; original: string; value: string; lineEnding: '\r\n' | '\n' }
 export const isDirty = (draft: Draft) => draft.value !== draft.original.replace(/\r\n/g, '\n')
@@ -8,8 +9,9 @@ export function makeDraft(path: string, original: string): Draft {
 }
 export const draftContent = (draft: Draft) => draft.value.replace(/\n/g, draft.lineEnding)
 
-export function Editor({ draft, onChange, onSave, onReload, saving, error }: {
+export function Editor({ draft, position, onChange, onSave, onReload, saving, error }: {
   draft: Draft
+  position?: FilePosition
   onChange: (value: string) => void
   onSave: () => void
   onReload: () => void
@@ -17,8 +19,21 @@ export function Editor({ draft, onChange, onSave, onReload, saving, error }: {
   error: string
 }) {
   const gutter = useRef<HTMLDivElement>(null)
+  const textarea = useRef<HTMLTextAreaElement>(null)
   const lines = draft.value.split('\n').length
   const dirty = isDirty(draft)
+
+  useEffect(() => {
+    const area = textarea.current
+    if (!area || !position) return
+    const lines = area.value.split('\n')
+    const line = Math.min(position.line - 1, lines.length - 1)
+    const offset = lines.slice(0, line).reduce((total, text) => total + text.length + 1, 0)
+    const caret = offset + Math.min(position.column - 1, lines[line].length)
+    area.focus()
+    area.setSelectionRange(caret, caret)
+    area.scrollTop = line * Number.parseFloat(getComputedStyle(area).lineHeight)
+  }, [position])
 
   useEffect(() => {
     function saveShortcut(event: KeyboardEvent) {
@@ -41,7 +56,7 @@ export function Editor({ draft, onChange, onSave, onReload, saving, error }: {
       <div className="line-gutter" aria-hidden="true" ref={gutter}>
         {Array.from({ length: lines }, (_, index) => <div key={index}>{index + 1}</div>)}
       </div>
-      <textarea aria-label={`Edit ${draft.path}`} spellCheck={false} autoCapitalize="off" autoCorrect="off" wrap="off"
+      <textarea ref={textarea} aria-label={`Edit ${draft.path}`} spellCheck={false} autoCapitalize="off" autoCorrect="off" wrap="off"
         value={draft.value} onChange={event => onChange(event.target.value)}
         onScroll={event => { if (gutter.current) gutter.current.scrollTop = event.currentTarget.scrollTop }}/>
     </div>

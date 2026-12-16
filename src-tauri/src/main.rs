@@ -8,8 +8,8 @@ mod usage;
 
 use codex::Codex;
 use serde_json::Value;
-use std::path::PathBuf;
-use store::{message, Project, ProjectGroup, Result, Store};
+use std::path::{Path, PathBuf};
+use store::{message, PermissionMode, Project, ProjectGroup, Result, Store};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_opener::OpenerExt;
 use tauri_plugin_window_state::StateFlags;
@@ -31,6 +31,11 @@ async fn background<T: Send + 'static>(
 #[tauri::command]
 fn workspace(state: tauri::State<AppState>) -> store::Data {
     state.store.snapshot()
+}
+
+#[tauri::command]
+fn set_permission_mode(state: tauri::State<AppState>, mode: PermissionMode) -> Result<()> {
+    state.store.set_permission_mode(mode)
 }
 
 #[tauri::command]
@@ -68,6 +73,7 @@ async fn add_project(app: AppHandle, path: PathBuf, group_id: Option<String>) ->
                 path,
                 group_id,
                 default_account: None,
+                inherit_account: None,
                 default_model: None,
                 default_effort: None,
                 inherit_model: None,
@@ -88,6 +94,7 @@ fn create_project_group(state: tauri::State<AppState>, name: String) -> Result<P
         let group = ProjectGroup {
             id: uuid::Uuid::new_v4().to_string(),
             name: name.into(),
+            default_account: None,
             default_model: None,
             default_effort: None,
         };
@@ -242,25 +249,92 @@ async fn reveal_project_item(
 }
 
 #[tauri::command]
+async fn open_file_externally(
+    app: AppHandle,
+    project_id: Option<String>,
+    path: String,
+) -> Result<()> {
+    background(move || {
+        let target = if Path::new(&path).is_absolute() {
+            Path::new(&path).canonicalize().map_err(message)?
+        } else {
+            let directory = app
+                .state::<AppState>()
+                .store
+                .workspace_dir(project_id.as_deref())?;
+            files::resolve(&directory, &path, false)?
+        };
+        let kind = target.metadata().map_err(message)?.file_type();
+        if !kind.is_file() && !kind.is_dir() {
+            return Err("Only files and folders can be opened.".into());
+        }
+        let target = target.to_str().ok_or("The file path is not valid UTF-8.")?;
+        app.opener()
+            .open_path(target, None::<&str>)
+            .map_err(message)
+    })
+    .await
+}
+
+#[tauri::command]
+fn open_web_link(app: AppHandle, url: String) -> Result<()> {
+    let url = tauri::Url::parse(&url).map_err(message)?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.has_host()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err("Only HTTP and HTTPS links without credentials can be opened.".into());
+    }
+    app.opener()
+        .open_url(url.as_str(), None::<&str>)
+        .map_err(message)
+}
+
+#[tauri::command]
 fn set_default_account(
     state: tauri::State<AppState>,
     project_id: String,
     account_id: Option<String>,
-) -> Result<()> {
+    inherit_account: bool,
+) -> Result<Project> {
     state.store.update(|data| {
-        if let Some(id) = &account_id {
-            if !data.accounts.iter().any(|a| a.id == *id) {
-                return Err("Profile not found.".into());
-            }
-        }
+        let account_id = if inherit_account { None } else { account_id };
+        validate_default_account(data, account_id.as_deref())?;
         let project = data
             .projects
             .iter_mut()
             .find(|p| p.id == project_id)
             .ok_or("Project not found.")?;
         project.default_account = account_id;
-        Ok(())
+        project.inherit_account = Some(inherit_account);
+        Ok(project.clone())
     })
+}
+
+#[tauri::command]
+fn set_project_group_default_account(
+    state: tauri::State<AppState>,
+    group_id: String,
+    account_id: Option<String>,
+) -> Result<ProjectGroup> {
+    state.store.update(|data| {
+        validate_default_account(data, account_id.as_deref())?;
+        let group = data
+            .project_groups
+            .iter_mut()
+            .find(|group| group.id == group_id)
+            .ok_or("Project folder not found.")?;
+        group.default_account = account_id;
+        Ok(group.clone())
+    })
+}
+
+fn validate_default_account(data: &store::Data, account_id: Option<&str>) -> Result<()> {
+    if account_id.is_some_and(|id| !data.accounts.iter().any(|account| account.id == id)) {
+        return Err("Profile not found.".into());
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -335,7 +409,11 @@ async fn read_chat_image(app: AppHandle, chat_id: String, path: String) -> Resul
 }
 
 #[tauri::command]
-async fn read_file(app: AppHandle, project_id: Option<String>, path: String) -> Result<String> {
+async fn read_file(
+    app: AppHandle,
+    project_id: Option<String>,
+    path: String,
+) -> Result<files::ReadFile> {
     background(move || {
         files::read(
             &app.state::<AppState>()
@@ -487,6 +565,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             workspace,
+            set_permission_mode,
             add_project,
             create_project_group,
             rename_project_group,
@@ -496,8 +575,11 @@ fn main() {
             archive_project,
             update_chat,
             reveal_project_item,
+            open_file_externally,
+            open_web_link,
             standalone_folder,
             set_default_account,
+            set_project_group_default_account,
             set_project_model_defaults,
             set_project_group_model_defaults,
             list_files,
