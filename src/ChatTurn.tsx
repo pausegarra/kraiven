@@ -2,6 +2,7 @@ import { memo, useEffect, useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
 import { ArrowUpRight, Check, ChevronRight, Circle, Clock3, FileCode2, GitCompare, ListChecks, LoaderCircle, Wrench } from 'lucide-react'
 import Markdown, { defaultUrlTransform } from 'react-markdown'
+import remarkGfm from 'remark-gfm'
 import type { Item } from './api'
 import { ChatImage } from './ChatImage'
 import { chatLink } from './chat-links'
@@ -29,12 +30,15 @@ const AgentText = memo(function AgentText({ text, chatId, openLink }: {
 }) {
   const imageLink = (url: string) => /\.(?:png|jpe?g|gif|webp)(?:[?#]|$)/i.test(url)
     && (remoteImage(url) || localImagePath(url))
-  return <div className="markdown"><Markdown skipHtml
+  return <div className="markdown"><Markdown skipHtml remarkPlugins={[remarkGfm]}
     urlTransform={(url, attr) => (
       attr === 'src' && (/^data:image\/(?:png|jpeg|gif|webp);base64,/i.test(url) || remoteImage(url) || localImagePath(url))
       || attr === 'href' && (imageLink(url) || chatLink(url))
     ) ? url : defaultUrlTransform(url)}
     components={{
+      table: ({ children }) => <div className="markdown-table" role="region" aria-label="Table" tabIndex={0}>
+        <table>{children}</table>
+      </div>,
       a: ({ href, children }) => {
         if (href && imageLink(href)) return <ChatImage source={href}
           alt={typeof children === 'string' ? children : 'Image from Codex'} chatId={chatId}/>
