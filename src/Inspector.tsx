@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
-import { ChevronDown, ChevronRight, Copy, FileCode2, FileText, Folder, FolderOpen, GitCompare, PanelRightClose, RefreshCw } from 'lucide-react'
+import { ChevronDown, ChevronRight, Copy, FileCode2, FileText, Folder, FolderOpen, GitCompare, PanelRightClose, RefreshCw, Trash2 } from 'lucide-react'
 import { errorMessage, gitDiff, listFiles } from './api'
 import type { BindMenu, MenuItem } from './ContextMenu'
 import type { Change, Changes, Diff, Entry, WorkspaceFolder } from './api'
@@ -16,7 +16,7 @@ export function DiffView({ content }: { content: string }) {
   </pre>
 }
 
-export function Inspector({ folder, changes, gitError, tab, setTab, revision, openFile, onClose, refresh, activePath, turnDiff, inactive, bindMenu, copyPath, reveal, resizeHandle }: {
+export function Inspector({ folder, changes, gitError, tab, setTab, revision, openFile, onClose, refresh, activePath, turnDiff, inactive, bindMenu, copyPath, reveal, moveToTrash, resizeHandle }: {
   folder?: WorkspaceFolder
   changes: Changes | null
   gitError: string
@@ -32,6 +32,7 @@ export function Inspector({ folder, changes, gitError, tab, setTab, revision, op
   bindMenu: BindMenu
   copyPath: (path: string) => void
   reveal: (path: string) => void
+  moveToTrash?: (path: string) => Promise<boolean>
   resizeHandle: ReactNode
 }) {
   const [selected, setSelected] = useState<Change | null>(null)
@@ -85,8 +86,16 @@ export function Inspector({ folder, changes, gitError, tab, setTab, revision, op
     setTab('changes')
   }
 
-  function fileMenu(path: string, directory: boolean, change?: Change): MenuItem[] {
-    const deleted = change?.unstaged === 'D' || (change?.staged === 'D' && change.unstaged === ' ')
+  async function trash(path: string) {
+    const target = path.replace(/\/+$/, '')
+    if (!await moveToTrash?.(target)) return
+    const removed = (entry: string) => entry === target || entry.startsWith(target + '/')
+    setExpanded(current => new Set([...current].filter(entry => !removed(entry))))
+    setSelected(current => current && removed(current.path) ? null : current)
+    refresh()
+  }
+
+  function fileMenu(path: string, directory: boolean, change?: Change, deleted = false): MenuItem[] {
     const items: MenuItem[] = []
     if (directory) {
       const open = expanded.has(path)
@@ -97,6 +106,7 @@ export function Inspector({ folder, changes, gitError, tab, setTab, revision, op
     if (change) items.push({ label: 'View changes', icon: GitCompare, run: () => viewChanges(change) })
     if (!deleted) items.push({ label: 'Reveal in Finder', icon: FolderOpen, divider: items.length > 0, run: () => reveal(path) })
     items.push({ label: 'Copy relative path', icon: Copy, run: () => copyPath(path) })
+    if (!deleted && moveToTrash) items.push({ label: 'Move to Trash', icon: Trash2, divider: true, run: () => void trash(path) })
     return items
   }
 
@@ -154,9 +164,10 @@ export function Inspector({ folder, changes, gitError, tab, setTab, revision, op
         {changes?.git && !changes.files.length && <p className="panel-note">No pending Git changes.</p>}
         {changes?.files.map(change => {
           const status = (change.staged + change.unstaged).trim()
+          const deleted = change.unstaged === 'D' || (change.staged === 'D' && change.unstaged === ' ')
           return <button className={'tree-row change-row ' + (selectedPath === change.path ? 'selected' : '')}
             title={change.path} aria-pressed={selectedPath === change.path} key={change.path}
-            {...bindMenu(`Change options for ${change.path}`, () => fileMenu(change.path, false, change))}
+            {...bindMenu(`Change options for ${change.path}`, () => fileMenu(change.path, false, change, deleted))}
             onClick={() => selectedPath === change.path ? setSelected(null) : viewChanges(change)}>
             <FileText size={15}/><span>{change.path}</span><code className={'git-status ' + (status.includes('D') ? 'deletion' : '')}>{status}</code>
           </button>

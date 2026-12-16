@@ -397,6 +397,26 @@ async fn list_files(
 }
 
 #[tauri::command]
+async fn move_to_trash(app: AppHandle, project_id: Option<String>, path: String) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        background(move || {
+            let directory = app
+                .state::<AppState>()
+                .store
+                .workspace_dir(project_id.as_deref())?;
+            files::move_to_trash(&directory, &path)
+        })
+        .await
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (app, project_id, path);
+        Err("Moving items to the Trash is available on macOS.".into())
+    }
+}
+
+#[tauri::command]
 async fn read_chat_image(app: AppHandle, chat_id: String, path: String) -> Result<String> {
     background(move || {
         let state = app.state::<AppState>();
@@ -549,7 +569,7 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .plugin(
             tauri_plugin_window_state::Builder::new()
-                .with_state_flags(StateFlags::SIZE | StateFlags::MAXIMIZED)
+                .with_state_flags(StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED)
                 .build(),
         )
         .setup(|app| {
@@ -583,6 +603,7 @@ fn main() {
             set_project_model_defaults,
             set_project_group_model_defaults,
             list_files,
+            move_to_trash,
             read_file,
             read_chat_image,
             save_file,

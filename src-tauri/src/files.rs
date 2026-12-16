@@ -53,9 +53,9 @@ pub fn root(directory: &Path) -> Result<PathBuf> {
 fn relative(path: &str, allow_empty: bool) -> Result<&Path> {
     let path = Path::new(path);
     if (!allow_empty && path.as_os_str().is_empty())
-        || path
-            .components()
-            .any(|part| !matches!(part, Component::Normal(name) if name != ".git"))
+        || path.components().any(
+            |part| !matches!(part, Component::Normal(name) if !name.eq_ignore_ascii_case(".git")),
+        )
     {
         return Err("This path is outside the workspace or reserved for Git.".into());
     }
@@ -80,7 +80,7 @@ pub fn list(directory: &Path, path: &str) -> Result<Vec<Entry>> {
     for entry in fs::read_dir(dir).map_err(message)? {
         let entry = entry.map_err(message)?;
         let kind = entry.file_type().map_err(message)?;
-        if entry.file_name() == ".git" || (!kind.is_file() && !kind.is_dir()) {
+        if entry.file_name().eq_ignore_ascii_case(".git") || (!kind.is_file() && !kind.is_dir()) {
             continue;
         }
         let name = entry.file_name();
@@ -138,6 +138,25 @@ fn read_text(path: &Path) -> Result<ReadFile> {
 
 pub fn read(directory: &Path, path: &str) -> Result<ReadFile> {
     read_text(&resolve(directory, path, false)?)
+}
+
+#[cfg(target_os = "macos")]
+pub fn move_to_trash(directory: &Path, path: &str) -> Result<()> {
+    use objc2::rc::autoreleasepool;
+    use objc2_foundation::{NSFileManager, NSString, NSURL};
+
+    let target = resolve(directory, path, false)?;
+    let kind = target.symlink_metadata().map_err(message)?.file_type();
+    if !kind.is_file() && !kind.is_dir() {
+        return Err("Only files and folders can be moved to the Trash.".into());
+    }
+    let target = target.to_str().ok_or("The file path is not valid UTF-8.")?;
+    autoreleasepool(|_| {
+        let url = NSURL::fileURLWithPath_isDirectory(&NSString::from_str(target), kind.is_dir());
+        NSFileManager::defaultManager()
+            .trashItemAtURL_resultingItemURL_error(&url, None)
+            .map_err(|error| error.localizedDescription().to_string())
+    })
 }
 
 pub fn save(directory: &Path, path: &str, original: &str, content: &str) -> Result<()> {
@@ -375,6 +394,26 @@ mod tests {
         assert!(read(&project, "outside/note").is_err());
         assert!(save(&project, "outside/note", "original", "updated").is_err());
         assert!(read(&project, "../note").is_err());
+        assert_eq!(
+            fs::read_to_string(outside.path().join("note")).unwrap(),
+            "original"
+        );
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn refuses_to_trash_the_workspace_git_metadata_or_symlinks() {
+        let folder = tempfile::tempdir().unwrap();
+        let project = folder.path().canonicalize().unwrap();
+        fs::create_dir(project.join(".git")).unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(outside.path().join("note"), "original").unwrap();
+        std::os::unix::fs::symlink(outside.path(), project.join("outside")).unwrap();
+
+        for path in ["", ".", "..", ".git", ".GIT", "outside", "outside/note"] {
+            assert!(move_to_trash(&project, path).is_err(), "{path:?}");
+        }
+        assert!(project.join(".git").is_dir());
         assert_eq!(
             fs::read_to_string(outside.path().join("note")).unwrap(),
             "original"
