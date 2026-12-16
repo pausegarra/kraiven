@@ -1,4 +1,4 @@
-import type { Model, ModelSettings, Project } from './api'
+import type { Model, ModelDefaults, ModelSettings, ProjectDefaults } from './api'
 
 export function effortLabel(effort: string) {
   if (effort === 'xhigh') return 'Extra high'
@@ -14,9 +14,24 @@ export function supportsEffort(model: Model | undefined, effort: string | null) 
   return !!model?.supportedReasoningEfforts?.some(option => option.reasoningEffort === effort)
 }
 
-export function projectModelSettings(project: Project | undefined, catalog: Model[] | undefined): ModelSettings {
-  const model = project?.defaultModel ?? null
-  const effort = project?.defaultEffort ?? null
+export function inheritsModel(defaults?: ProjectDefaults) {
+  return defaults?.inheritModel ?? (defaults?.defaultModel == null)
+}
+
+export function inheritsEffort(defaults?: ProjectDefaults) {
+  return defaults?.inheritEffort ?? (defaults?.defaultEffort == null)
+}
+
+export function effectiveModelDefaults(defaults?: ProjectDefaults, parent?: ModelDefaults) {
+  return {
+    model: (inheritsModel(defaults) ? parent?.defaultModel : defaults?.defaultModel) ?? null,
+    effort: (inheritsEffort(defaults) ? parent?.defaultEffort : defaults?.defaultEffort) ?? null,
+  }
+}
+
+export function projectModelSettings(defaults: ProjectDefaults | undefined, parent: ModelDefaults | undefined,
+  catalog: Model[] | undefined): ModelSettings {
+  const { model, effort } = effectiveModelDefaults(defaults, parent)
   if (!catalog) return { model, effort, serviceTier: null }
 
   const resolved = resolveModel(catalog, model)

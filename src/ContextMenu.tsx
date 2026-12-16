@@ -1,6 +1,7 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import type { KeyboardEvent, MouseEvent } from 'react'
 import type { LucideIcon } from 'lucide-react'
+import { X } from 'lucide-react'
 
 export type MenuItem = {
   label: string
@@ -67,7 +68,7 @@ function ContextMenu({ menu, close }: { menu: MenuState; close: (restoreFocus: b
       left: Math.max(6, Math.min(menu.x, window.innerWidth - width - 6)),
       top: Math.max(6, Math.min(menu.y, window.innerHeight - height - 6)),
     })
-    const first = element.querySelector<HTMLElement>('button:not(:disabled)') ?? element
+    const first = element.querySelector<HTMLElement>('.context-item:not(:disabled)') ?? element
     first.focus({ preventScroll: true })
   }, [menu])
 
@@ -119,6 +120,10 @@ function ContextMenu({ menu, close }: { menu: MenuState; close: (restoreFocus: b
 
   return <div ref={panel} className="context-menu" role="menu" aria-label={menu.label} tabIndex={-1}
     style={position} onKeyDown={navigate} onContextMenu={event => event.preventDefault()}>
+    <div className="context-menu-header" role="presentation">
+      <button type="button" className="icon-btn" role="menuitem" tabIndex={-1} aria-label="Close menu"
+        title="Close (Esc)" onClick={() => close(true)}><X size={14}/></button>
+    </div>
     {menu.items.map(({ label, icon: Icon, run, disabled, divider }) => <div key={label} role="presentation">
       {divider && <div className="context-divider" role="separator"/>}
       <button type="button" className="context-item" role="menuitem" tabIndex={-1} disabled={disabled}

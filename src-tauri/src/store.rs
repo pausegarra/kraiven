@@ -12,13 +12,28 @@ pub struct Project {
     pub id: String,
     pub name: String,
     pub path: PathBuf,
+    #[serde(default)]
+    pub group_id: Option<String>,
     pub default_account: Option<String>,
     #[serde(default)]
     pub default_model: Option<String>,
     #[serde(default)]
     pub default_effort: Option<String>,
     #[serde(default)]
+    pub inherit_model: Option<bool>,
+    #[serde(default)]
+    pub inherit_effort: Option<bool>,
+    #[serde(default)]
     pub archived: bool,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectGroup {
+    pub id: String,
+    pub name: String,
+    pub default_model: Option<String>,
+    pub default_effort: Option<String>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -67,6 +82,7 @@ pub struct Chat {
 #[serde(default, rename_all = "camelCase")]
 pub struct Data {
     pub projects: Vec<Project>,
+    pub project_groups: Vec<ProjectGroup>,
     pub accounts: Vec<Account>,
     pub chats: Vec<Chat>,
 }

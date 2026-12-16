@@ -11,7 +11,8 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, Url};
+use tauri::{AppHandle, Emitter, Manager, Url};
+use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
 
 #[derive(Deserialize)]
@@ -262,11 +263,21 @@ impl Wire {
                     | "item/permissions/requestApproval"
                     | "item/tool/requestUserInput"
             ) {
-                self.approvals
+                let new_request = self
+                    .approvals
                     .lock()
                     .unwrap()
-                    .insert(id.to_string(), (method.into(), params.clone()));
+                    .insert(id.to_string(), (method.into(), params.clone()))
+                    .is_none();
                 emit(app, profile, method, params, id);
+                if new_request {
+                    let title = if method == "item/tool/requestUserInput" {
+                        "Codex needs an answer"
+                    } else {
+                        "Codex needs your approval"
+                    };
+                    notify_chat(app, params, title);
+                }
             } else {
                 let _ = self.write(&json!({"id": id, "error": {"code": -32601, "message": "This request is not supported in Kraiven"}}));
             }
@@ -285,8 +296,21 @@ impl Wire {
                 }
             }
             "turn/completed" => {
-                if let Some(thread) = params["threadId"].as_str() {
-                    self.active.lock().unwrap().remove(thread);
+                if let (Some(thread), Some(turn)) =
+                    (params["threadId"].as_str(), params["turn"]["id"].as_str())
+                {
+                    let finished = {
+                        let mut active = self.active.lock().unwrap();
+                        active.get(thread).is_some_and(|id| id == turn)
+                            && active.remove(thread).is_some()
+                    };
+                    if finished {
+                        match params["turn"]["status"].as_str() {
+                            Some("completed") => notify_chat(app, params, "Codex finished"),
+                            Some("failed") => notify_chat(app, params, "Codex turn failed"),
+                            _ => {}
+                        }
+                    }
                 }
             }
             "serverRequest/resolved" => {
@@ -430,6 +454,26 @@ fn emit(app: &AppHandle, profile: &str, method: &str, params: &Value, id: &Value
             "accountId": profile, "method": method, "params": params, "requestId": id
         }),
     );
+}
+
+fn notify_chat(app: &AppHandle, params: &Value, title: &str) {
+    let Some(id) = params["threadId"].as_str() else {
+        return;
+    };
+    let Ok(chat) = app.state::<crate::AppState>().store.chat(id) else {
+        return;
+    };
+    if !chat.archived {
+        if let Err(error) = app
+            .notification()
+            .builder()
+            .title(title)
+            .body(chat.title)
+            .show()
+        {
+            eprintln!("Could not send chat notification: {error}");
+        }
+    }
 }
 
 fn executable() -> Result<PathBuf> {

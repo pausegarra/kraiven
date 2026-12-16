@@ -2,13 +2,18 @@ import { invoke, isTauri } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { open } from '@tauri-apps/plugin-dialog'
 
-export type Project = { id: string; name: string; path: string; defaultAccount: string | null; defaultModel?: string | null; defaultEffort?: string | null; archived: boolean }
+export type ModelDefaults = { defaultModel?: string | null; defaultEffort?: string | null }
+export type ProjectDefaults = ModelDefaults & { inheritModel?: boolean | null; inheritEffort?: boolean | null }
+export type Project = ProjectDefaults & {
+  id: string; name: string; path: string; groupId?: string | null; defaultAccount: string | null; archived: boolean
+}
+export type ProjectGroup = ModelDefaults & { id: string; name: string }
 export type WorkspaceFolder = { id: string | null; name: string; path: string }
 export type Profile = { id: string; label: string; email: string | null; workspace: string | null }
 export type ModelSettings = { model: string | null; effort: string | null; serviceTier: string | null }
 export type PermissionMode = 'ask' | 'auto' | 'full'
 export type Chat = { id: string; projectId: string | null; accountId: string; title: string; archived?: boolean; permissionMode?: PermissionMode } & ModelSettings
-export type Workspace = { projects: Project[]; accounts: Profile[]; chats: Chat[] }
+export type Workspace = { projects: Project[]; projectGroups: ProjectGroup[]; accounts: Profile[]; chats: Chat[] }
 export type Entry = { name: string; path: string; directory: boolean }
 export type Change = { path: string; staged: string; unstaged: string }
 export type Changes = { git: boolean; branch: string | null; files: Change[] }
@@ -124,8 +129,12 @@ export const available = isTauri()
 export const getWorkspace = () => invoke<Workspace>('workspace')
 export const getStandaloneFolder = () => invoke<string>('standalone_folder')
 export const getUsage = () => invoke<UsageReport>('usage_report')
-export const addProject = (path: string) => invoke<Project>('add_project', { path })
+export const addProject = (path: string, groupId: string | null) => invoke<Project>('add_project', { path, groupId })
 export const chooseFolder = () => open({ directory: true, multiple: false, title: 'Add project' })
+export const createProjectGroup = (name: string) => invoke<ProjectGroup>('create_project_group', { name })
+export const renameProjectGroup = (groupId: string, name: string) => invoke<ProjectGroup>('rename_project_group', { groupId, name })
+export const removeProjectGroup = (groupId: string) => invoke<void>('remove_project_group', { groupId })
+export const moveProject = (projectId: string, groupId: string | null) => invoke<Project>('move_project', { projectId, groupId })
 export const renameProject = (projectId: string, name: string) => invoke<void>('rename_project', { projectId, name })
 export const archiveProject = (projectId: string) => invoke<void>('archive_project', { projectId })
 export const updateChat = (chatId: string, change: { title?: string; archived?: boolean }) =>
@@ -133,8 +142,15 @@ export const updateChat = (chatId: string, change: { title?: string; archived?: 
 export const revealProjectItem = (projectId: string | null, path = '') =>
   invoke<void>('reveal_project_item', { projectId, path })
 export const setDefaultAccount = (projectId: string, accountId: string | null) => invoke<void>('set_default_account', { projectId, accountId })
-export const setProjectModelDefaults = (projectId: string, model: string | null, effort: string | null) =>
-  invoke<Project>('set_project_model_defaults', { projectId, model, effort })
+export const setProjectModelDefaults = (projectId: string, defaults: ProjectDefaults) =>
+  invoke<Project>('set_project_model_defaults', {
+    projectId, model: defaults.defaultModel, effort: defaults.defaultEffort,
+    inheritModel: defaults.inheritModel, inheritEffort: defaults.inheritEffort,
+  })
+export const setProjectGroupModelDefaults = (groupId: string, defaults: ModelDefaults) =>
+  invoke<ProjectGroup>('set_project_group_model_defaults', {
+    groupId, model: defaults.defaultModel, effort: defaults.defaultEffort,
+  })
 export const listFiles = (projectId: string | null, path: string) => invoke<Entry[]>('list_files', { projectId, path })
 export const readChatImage = (chatId: string, path: string) => invoke<string>('read_chat_image', { chatId, path })
 export const readFile = (projectId: string | null, path: string) => invoke<string>('read_file', { projectId, path })

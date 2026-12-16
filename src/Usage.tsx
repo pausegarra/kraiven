@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useId, useMemo, useState } from 'react'
 import { ChartNoAxesColumnIncreasing, RefreshCw, X } from 'lucide-react'
 import { errorMessage, getUsage } from './api'
 import { Select } from './Select'
@@ -119,6 +119,7 @@ function summarize(rows: UsageRow[], breakdown: Breakdown, projects: Project[], 
 }
 
 export function Usage({ projects, accounts, revision }: { projects: Project[]; accounts: Profile[]; revision: number }) {
+  const id = useId()
   const [report, setReport] = useState<UsageReport | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -171,10 +172,10 @@ export function Usage({ projects, accounts, revision }: { projects: Project[]; a
   }
 
   return <div className="usage-scroll">
-    <section className="usage-content" aria-labelledby="usage-title">
+    <section className="usage-content" aria-labelledby={`${id}-title`}>
       <header className="usage-header">
         <div className="page-heading">
-          <h1 id="usage-title">Usage</h1>
+          <h1 id={`${id}-title`}>Usage</h1>
           <p>Token usage from local Codex sessions. Dates are in UTC.</p>
         </div>
         <button className="secondary-button" disabled={loading} onClick={() => setRefresh(count => count + 1)}>
@@ -238,9 +239,9 @@ export function Usage({ projects, accounts, revision }: { projects: Project[]; a
           <div><dt>Subagents</dt><dd>{numbers.format(overview.agents)}</dd></div>
         </dl>
 
-        <section className="usage-chart-section" aria-labelledby="usage-chart-title">
+        <section className="usage-chart-section" aria-labelledby={`${id}-chart-title`}>
           <div className="usage-section-heading">
-            <h2 id="usage-chart-title">{stride === 1 ? 'Daily tokens' : 'Tokens over time'}</h2>
+            <h2 id={`${id}-chart-title`}>{stride === 1 ? 'Daily tokens' : 'Tokens over time'}</h2>
             <span>{dateLabel({ start: buckets[0].start, end: buckets[buckets.length - 1].end })}</span>
           </div>
           <div className="usage-chart">
@@ -271,9 +272,9 @@ export function Usage({ projects, accounts, revision }: { projects: Project[]; a
           </div>
         </section>
 
-        <section className="usage-breakdown" aria-labelledby="usage-breakdown-title">
+        <section className="usage-breakdown" aria-labelledby={`${id}-breakdown-title`}>
           <div className="usage-section-heading">
-            <h2 id="usage-breakdown-title">Breakdown</h2>
+            <h2 id={`${id}-breakdown-title`}>Breakdown</h2>
             {!!picked && <button className="text-button" onClick={() => { setPicked(null); setLimit(20) }}
               aria-label={`Clear selected date range: ${dateLabel(picked)}`}>{dateLabel(picked)} <X size={14}/></button>}
           </div>

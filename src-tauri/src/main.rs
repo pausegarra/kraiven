@@ -9,7 +9,7 @@ mod usage;
 use codex::Codex;
 use serde_json::Value;
 use std::path::PathBuf;
-use store::{message, Project, Result, Store};
+use store::{message, Project, ProjectGroup, Result, Store};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_opener::OpenerExt;
 use tauri_plugin_window_state::StateFlags;
@@ -34,7 +34,7 @@ fn workspace(state: tauri::State<AppState>) -> store::Data {
 }
 
 #[tauri::command]
-async fn add_project(app: AppHandle, path: PathBuf) -> Result<Project> {
+async fn add_project(app: AppHandle, path: PathBuf, group_id: Option<String>) -> Result<Project> {
     background(move || {
         let path = path.canonicalize().map_err(message)?;
         if !path.is_dir() {
@@ -46,21 +46,32 @@ async fn add_project(app: AppHandle, path: PathBuf) -> Result<Project> {
             .unwrap_or("Local project")
             .to_owned();
         app.state::<AppState>().store.update(|data| {
+            if let Some(id) = &group_id {
+                if !data.project_groups.iter().any(|group| &group.id == id) {
+                    return Err("Project folder not found.".into());
+                }
+            }
             if let Some(project) = data
                 .projects
                 .iter_mut()
                 .find(|project| project.path == path)
             {
                 project.archived = false;
+                if group_id.is_some() {
+                    project.group_id = group_id;
+                }
                 return Ok(project.clone());
             }
             let project = Project {
                 id: uuid::Uuid::new_v4().to_string(),
                 name,
                 path,
+                group_id,
                 default_account: None,
                 default_model: None,
                 default_effort: None,
+                inherit_model: None,
+                inherit_effort: None,
                 archived: false,
             };
             data.projects.push(project.clone());
@@ -71,11 +82,84 @@ async fn add_project(app: AppHandle, path: PathBuf) -> Result<Project> {
 }
 
 #[tauri::command]
-fn rename_project(state: tauri::State<AppState>, project_id: String, name: String) -> Result<()> {
+fn create_project_group(state: tauri::State<AppState>, name: String) -> Result<ProjectGroup> {
+    let name = validate_project_name(&name)?;
+    state.store.update(|data| {
+        let group = ProjectGroup {
+            id: uuid::Uuid::new_v4().to_string(),
+            name: name.into(),
+            default_model: None,
+            default_effort: None,
+        };
+        data.project_groups.push(group.clone());
+        Ok(group)
+    })
+}
+
+#[tauri::command]
+fn rename_project_group(
+    state: tauri::State<AppState>,
+    group_id: String,
+    name: String,
+) -> Result<ProjectGroup> {
+    let name = validate_project_name(&name)?;
+    state.store.update(|data| {
+        let group = data
+            .project_groups
+            .iter_mut()
+            .find(|group| group.id == group_id)
+            .ok_or("Project folder not found.")?;
+        group.name = name.into();
+        Ok(group.clone())
+    })
+}
+
+#[tauri::command]
+fn remove_project_group(state: tauri::State<AppState>, group_id: String) -> Result<()> {
+    state.store.update(|data| {
+        data.project_groups.retain(|group| group.id != group_id);
+        for project in &mut data.projects {
+            if project.group_id.as_deref() == Some(&group_id) {
+                project.group_id = None;
+            }
+        }
+        Ok(())
+    })
+}
+
+#[tauri::command]
+fn move_project(
+    state: tauri::State<AppState>,
+    project_id: String,
+    group_id: Option<String>,
+) -> Result<Project> {
+    state.store.update(|data| {
+        if let Some(id) = &group_id {
+            if !data.project_groups.iter().any(|group| &group.id == id) {
+                return Err("Project folder not found.".into());
+            }
+        }
+        let project = data
+            .projects
+            .iter_mut()
+            .find(|project| project.id == project_id && !project.archived)
+            .ok_or("Project not found.")?;
+        project.group_id = group_id;
+        Ok(project.clone())
+    })
+}
+
+fn validate_project_name(name: &str) -> Result<&str> {
     let name = name.trim();
     if name.is_empty() || name.chars().count() > 100 {
         return Err("Enter a name of up to 100 characters.".into());
     }
+    Ok(name)
+}
+
+#[tauri::command]
+fn rename_project(state: tauri::State<AppState>, project_id: String, name: String) -> Result<()> {
+    let name = validate_project_name(&name)?;
     state.store.update(|data| {
         let project = data
             .projects
@@ -185,6 +269,8 @@ fn set_project_model_defaults(
     project_id: String,
     model: Option<String>,
     effort: Option<String>,
+    inherit_model: bool,
+    inherit_effort: bool,
 ) -> Result<Project> {
     state.store.update(|data| {
         let project = data
@@ -192,9 +278,30 @@ fn set_project_model_defaults(
             .iter_mut()
             .find(|project| project.id == project_id)
             .ok_or("Project not found.")?;
-        project.default_model = model;
-        project.default_effort = effort;
+        project.default_model = if inherit_model { None } else { model };
+        project.default_effort = if inherit_effort { None } else { effort };
+        project.inherit_model = Some(inherit_model);
+        project.inherit_effort = Some(inherit_effort);
         Ok(project.clone())
+    })
+}
+
+#[tauri::command]
+fn set_project_group_model_defaults(
+    state: tauri::State<AppState>,
+    group_id: String,
+    model: Option<String>,
+    effort: Option<String>,
+) -> Result<ProjectGroup> {
+    state.store.update(|data| {
+        let group = data
+            .project_groups
+            .iter_mut()
+            .find(|group| group.id == group_id)
+            .ok_or("Project folder not found.")?;
+        group.default_model = model;
+        group.default_effort = effort;
+        Ok(group.clone())
     })
 }
 
@@ -360,6 +467,7 @@ fn install_tab_menu(app: &tauri::App) -> std::result::Result<(), Box<dyn std::er
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(
             tauri_plugin_window_state::Builder::new()
@@ -380,6 +488,10 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             workspace,
             add_project,
+            create_project_group,
+            rename_project_group,
+            remove_project_group,
+            move_project,
             rename_project,
             archive_project,
             update_chat,
@@ -387,6 +499,7 @@ fn main() {
             standalone_folder,
             set_default_account,
             set_project_model_defaults,
+            set_project_group_model_defaults,
             list_files,
             read_file,
             read_chat_image,

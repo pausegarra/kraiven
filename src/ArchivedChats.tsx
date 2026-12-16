@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import type { ReactNode } from 'react'
 import { Archive, ArchiveRestore } from 'lucide-react'
 import type { Chat } from './api'
@@ -9,14 +9,15 @@ export function ArchivedChats({ chats, renderChat, restore }: {
   renderChat: (chat: Chat) => ReactNode
   restore: (chat: Chat) => void
 }) {
+  const titleId = useId()
   const [query, setQuery] = useState('')
   const [page, setPage] = useState(0)
   const term = query.trim().toLowerCase()
   const matches = term ? chats.filter(chat => chat.title.toLowerCase().includes(term)) : chats
   const listing = paginateChats(matches, page)
 
-  return <section className="project-archives" aria-labelledby="archives-title">
-    <h2 id="archives-title"><Archive size={16}/> Archived chats <span>{chats.length}</span></h2>
+  return <section className="project-archives" aria-labelledby={titleId}>
+    <h2 id={titleId}><Archive size={16}/> Archived chats <span>{chats.length}</span></h2>
     {!chats.length ? <p className="muted">No archived chats.</p> : <>
       <div className="archive-controls">
         <input type="search" aria-label="Search archived chats" placeholder="Search archived chats"

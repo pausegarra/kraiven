@@ -1,6 +1,6 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react'
 import type { CSSProperties, KeyboardEvent } from 'react'
-import { Check, ChevronDown, Search } from 'lucide-react'
+import { Check, ChevronDown, Search, X } from 'lucide-react'
 import type { Model, ModelSettings } from './api'
 import { Select } from './Select'
 
@@ -137,6 +137,8 @@ export function ModelPicker({ models, settings, onChange, disabled }: {
           aria-controls={listId} aria-activedescendant={filtered.length ? `${listId}-${activeIndex}` : undefined}
           placeholder="Search models…" value={query} autoComplete="off" spellCheck={false}
           onChange={event => { setQuery(event.target.value); setActive(0) }} onKeyDown={navigate}/>
+        <button type="button" className="icon-btn" aria-label="Close model picker" title="Close (Esc)"
+          onClick={() => close(true)}><X size={15}/></button>
       </div>
       <ul ref={list} id={listId} className="model-options" role="listbox" aria-label="Available models">
         {filtered.map((model, index) => {

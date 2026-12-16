@@ -98,6 +98,7 @@ export function Conversation({ folder, standalone, chat, thread, profiles, profi
   const [draggingImages, setDraggingImages] = useState(false)
   const [preview, setPreview] = useState<Attachment | null>(null)
   const follow = useRef(true)
+  const previousChatId = useRef(chat?.id)
   const isEmpty = !thread.turns.length && !thread.queued && !thread.approvals.length && !historyLoading
   const working = thread.approvals.length ? 'Codex is waiting for your response'
     : thread.turnId ? 'Codex is working' : thread.queued ? 'Starting Codex' : ''
@@ -111,7 +112,12 @@ export function Conversation({ folder, standalone, chat, thread, profiles, profi
     area.style.height = `${area.scrollHeight}px`
   }, [input, chat?.id, folder?.id, chat?.archived])
 
-  useEffect(() => { follow.current = true }, [chat?.id])
+  useEffect(() => {
+    if (previousChatId.current !== chat?.id) {
+      follow.current = true
+      previousChatId.current = chat?.id
+    }
+  }, [chat?.id])
   useEffect(() => {
     if (follow.current && timeline.current) timeline.current.scrollTop = timeline.current.scrollHeight
   }, [thread.turns, thread.queued, thread.approvals, chat?.id])

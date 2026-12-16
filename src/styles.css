@@ -21,6 +21,7 @@
   --accent-strong: #b7ebd7;
   --accent-ink: #122a22;
   --warn: #e5bf89;
+  --approval: #2a2720;
   --error: #f0ad9f;
   --mono: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
   --ease: 150ms ease-out;
@@ -108,6 +109,7 @@ a { color: var(--accent); text-underline-offset: .2em }
 .sidebar { grid-area: left; background: var(--rail); border-right: 1px solid var(--line); padding: 10px 9px 0 }
 .sidebar-title { display: flex; justify-content: space-between; align-items: center; padding: 2px 2px 8px 8px }
 .sidebar-title h2 { font-size: 12px; font-weight: 640; color: var(--muted) }
+.sidebar-actions { display: flex; align-items: center; gap: 2px }
 .sidebar-scroll, .inspector-scroll { overflow: auto; flex: 1; min-height: 0 }
 .sidebar-empty { padding: 6px 8px; color: var(--muted); line-height: 1.55; max-width: 22ch }
 .project-group { margin-bottom: 4px }
@@ -133,13 +135,25 @@ a { color: var(--accent); text-underline-offset: .2em }
 .project-row.selected, .chat-row.selected, .tree-row.selected { background: var(--selected); color: var(--accent) }
 .project-row.selected { border-color: #334940 }
 .project-row { font-weight: 600 }
+.project-folder { margin-bottom: 5px }
+.project-folder-header { display: flex; align-items: center; gap: 2px; padding-inline-end: 2px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel) }
+.project-folder-header.selected { background: var(--selected); color: var(--accent); border-color: var(--line-strong) }
+.project-folder-toggle { flex: 1; min-width: 0; gap: 6px }
+.project-folder-toggle > svg { flex: none; color: var(--accent) }
+.project-folder-toggle > svg:first-child { color: var(--muted) }
+.project-folder-settings { flex: none; color: var(--muted) }
+.project-folder-children { margin: 4px 0 0 14px; padding-inline-start: 5px; border-inline-start: 1px solid var(--line) }
 .project-chats { margin: 3px 0 8px 13px; padding-left: 5px; border-left: 1px solid var(--line) }
 .chat-row, .new-chat { color: var(--muted); min-height: 30px; padding-left: 7px; font-size: 12px }
+.chat-row.unread > span, .chat-row.attention > span { color: var(--text); font-weight: 650 }
+.chat-row.attention:not(.selected) { background: var(--approval); border-color: #5b4b36 }
+.chat-activity { display: inline-flex; flex: none; align-items: center; color: var(--accent) }
+.chat-activity.attention { color: var(--warn) }
 .new-chat { color: var(--accent) }
 .sidebar-bottom { border-top: 1px solid var(--line); padding: 7px 0 }
 .workspace-account { color: var(--muted); font-size: 12px }
-.live-dot, .approval-dot, .unsaved-dot, .status-codex i, .profile-state i { background: var(--accent); width: 6px; height: 6px; border-radius: 50%; display: inline-block; flex: none }
-.approval-dot, .unsaved-dot { background: var(--warn) }
+.unsaved-dot, .status-codex i, .profile-state i { background: var(--accent); width: 6px; height: 6px; border-radius: 50%; display: inline-block; flex: none }
+.unsaved-dot { background: var(--warn) }
 
 main { grid-area: main; position: relative; background: var(--canvas) }
 .global-error, .error-banner { color: var(--error); background: #382723; border: 1px solid #69473e; border-radius: 7px; overflow-wrap: anywhere }
@@ -306,7 +320,7 @@ kbd { font-size: 11px }
 .markdown-link { color: var(--accent) }
 .turn-patch summary { display: flex; align-items: center; min-width: 0; cursor: pointer; gap: 7px; min-height: 32px; padding: 4px 8px; list-style: none }
 summary::-webkit-details-marker { display: none }
-.approval { border: 1px solid #5b4b36; border-radius: 8px; background: #2a2720; padding: 12px; line-height: 1.55; overflow-wrap: anywhere }
+.approval { border: 1px solid #5b4b36; border-radius: 8px; background: var(--approval); padding: 12px; line-height: 1.55; overflow-wrap: anywhere }
 .approval h3 { color: var(--warn); font-size: 13px; display: flex; align-items: center; gap: 7px }
 .approval > * + * { margin-top: 7px }
 .approval-actions { display: flex; gap: 7px; justify-content: flex-end; flex-wrap: wrap }
@@ -446,6 +460,8 @@ summary::-webkit-details-marker { display: none }
 }
 .archive-project { border-top: 1px solid var(--line); margin-top: 22px; padding-top: 14px }
 .archive-project p { color: var(--muted); font-size: 12px; margin-top: 7px }
+.project-group-actions { display: flex; flex-wrap: wrap; gap: 8px; border-top: 1px solid var(--line); margin-top: 22px; padding-top: 14px }
+.project-group-actions p { flex-basis: 100%; color: var(--muted); font-size: 12px }
 
 .history-error { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap }
 .sidebar:focus, .inspector:focus, main:focus { outline: none }
@@ -547,6 +563,8 @@ summary::-webkit-details-marker { display: none }
   box-shadow: inset 0 0 0 1px var(--line-strong), 0 8px 20px #080f0dad;
 }
 .context-menu:focus { outline: none }
+.context-menu-header { display: flex; justify-content: flex-end; padding: 0 2px 2px }
+.context-menu-header .icon-btn, .context-popover-header .icon-btn { width: 23px; min-height: 23px }
 .context-item {
   display: flex;
   align-items: center;
@@ -699,13 +717,14 @@ summary::-webkit-details-marker { display: none }
   padding: 9px 10px; border-radius: 8px; border: 1px solid var(--line-strong); color: var(--text); background: var(--panel);
   font-size: 12px }
 .context-popover p, .context-popover small { display: block; margin-top: 5px; line-height: 1.4; color: var(--muted) }
+.context-popover-header { display: flex; align-items: center; justify-content: space-between; gap: 5px }
 
 .standalone-group { margin-top: 9px; padding-top: 6px; border-top: 1px solid var(--line) }
 .standalone-heading { display: flex; align-items: center; gap: 2px; padding-inline: 2px }
 .standalone-toggle { display: flex; align-items: center; gap: 6px; padding: 4px 5px;
   min-height: 30px; min-width: 0; flex: 1; background: transparent; border: 0;
   border-radius: 6px; color: var(--muted); font-weight: 640; font-size: 12px; text-align: left }
-.standalone-toggle span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+.standalone-toggle span { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
 .standalone-toggle:hover { background: var(--control); color: var(--text) }
 .standalone-list { padding-inline: 6px 2px }
 .welcome-actions { display: flex; justify-content: center; flex-wrap: wrap; gap: 8px; margin-top: 20px }

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { ArrowUpRight, CircleUserRound, KeyRound, Plus, RefreshCw, X } from 'lucide-react'
 import type { Account, Profile, Quota, Window } from './api'
 
@@ -28,12 +28,13 @@ export function Accounts({ profiles, statuses, activeLogin, pending, addProfile,
   operate: (id: string, operation: ProfileOperation) => void
   usedProfiles: Set<string>
 }) {
+  const id = useId()
   const [label, setLabel] = useState('')
   const [adding, setAdding] = useState(false)
   return <div className="accounts-scroll">
-    <section className="accounts-content" aria-labelledby="accounts-title">
+    <section className="accounts-content" aria-labelledby={`${id}-title`}>
       <header className="page-heading">
-        <h1 id="accounts-title">Codex accounts</h1>
+        <h1 id={`${id}-title`}>Codex accounts</h1>
         <p>Connect your ChatGPT accounts and check their usage limits.</p>
       </header>
       <form className="profile-form" onSubmit={async event => {
@@ -43,9 +44,9 @@ export function Accounts({ profiles, statuses, activeLogin, pending, addProfile,
         try { if (await addProfile(label)) setLabel('') }
         finally { setAdding(false) }
       }}>
-        <label htmlFor="profile-name">Profile name</label>
+        <label htmlFor={`${id}-name`}>Profile name</label>
         <div>
-          <input id="profile-name" autoComplete="off" placeholder="e.g. Personal" value={label} maxLength={60}
+          <input id={`${id}-name`} autoComplete="off" placeholder="e.g. Personal" value={label} maxLength={60}
             onChange={event => setLabel(event.target.value)}/>
           <button type="submit" className="primary-button" disabled={!label.trim() || adding || !!activeLogin || !!pending}>
             <Plus size={16}/> {adding ? 'Creating…' : 'Add account'}

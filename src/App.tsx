@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
+import { Activity, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
-import { Archive, ArchiveRestore, ChartNoAxesColumnIncreasing, Check, ChevronDown, ChevronRight, CircleUserRound, Copy, FileCode2, Folder, FolderOpen, GitBranch, MessageSquare, PanelLeft, PanelRight, Pencil, Plus, SlidersHorizontal, X } from 'lucide-react'
+import { Archive, ArchiveRestore, ChartNoAxesColumnIncreasing, Check, ChevronDown, ChevronRight, CircleUserRound, Copy, FileCode2, Folder, FolderOpen, FolderPlus, FolderTree, GitBranch, MessageSquare, PanelLeft, PanelRight, Pencil, Plus, SlidersHorizontal, X } from 'lucide-react'
 import { ask } from '@tauri-apps/plugin-dialog'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { useContextMenu } from './ContextMenu'
@@ -10,11 +10,14 @@ import type { ProfileOperation, ProfileStatus } from './Accounts'
 import { Conversation } from './Conversation'
 import { ArchivedChats } from './ArchivedChats'
 import { ChatPagination, chatsPerPage, paginateChats } from './ChatPagination'
+import { ChatActivityIcon } from './ChatActivityIcon'
+import { chatActivity, higherActivity, useChatActivity } from './chat-activity'
+import type { ChatActivity } from './chat-activity'
 import { Mark } from './BrandMark'
 import { Inspector } from './Inspector'
 import { Usage } from './Usage'
-import { Select } from './Select'
-import { ProjectModelDefaults } from './ProjectModelDefaults'
+import { ProjectSettings } from './ProjectSettings'
+import { ProjectGroupSettings } from './ProjectGroupSettings'
 import { PanelResizer, panelSizes, usePanelWidth } from './PanelResizer'
 import { projectModelSettings, resolveModel } from './model-preferences'
 import { useChatAttachments } from './chat-images'
@@ -22,16 +25,20 @@ import { previousContext, rememberContext, reportedContext } from './context-win
 import { Editor, draftContent, isDirty, makeDraft } from './Editor'
 import type { Draft } from './Editor'
 import {
-  addProject, archiveProject, available, chooseFolder, codex, errorMessage, getStandaloneFolder, getWorkspace, gitChanges, onCloseTab, onCodex, renameProject,
-  readFile, revealProjectItem, saveFile, setDefaultAccount, updateChat,
+  addProject, archiveProject, available, chooseFolder, codex, createProjectGroup, errorMessage, getStandaloneFolder, getWorkspace,
+  gitChanges, moveProject, onCloseTab, onCodex, removeProjectGroup, renameProjectGroup, readFile, revealProjectItem,
+  saveFile, setProjectGroupModelDefaults, updateChat,
 } from './api'
-import type { Account, Changes, Chat, CodexEvent, History, Model, ModelSettings, PermissionMode, Profile, Project, Quota, Turn, Workspace, WorkspaceFolder } from './api'
+import type { Account, Changes, Chat, CodexEvent, History, Model, ModelSettings, PermissionMode, Profile, Project, ProjectGroup, Quota, Turn, Workspace, WorkspaceFolder } from './api'
 import { disconnectThread, emptyThread, failSend, hydrate, queueMessage, receive, resolveApproval, startTurn } from './thread'
 import type { Thread } from './thread'
 
 const macTitleBar = available && navigator.userAgent.includes('Macintosh')
-const initialWorkspace: Workspace = { projects: [], accounts: [], chats: [] }
-type View = 'chat' | 'editor' | 'accounts' | 'project' | 'usage' | 'standalone-archives'
+const initialWorkspace: Workspace = { projects: [], projectGroups: [], accounts: [], chats: [] }
+type WorkView = 'chat' | 'editor'
+type MenuScreen = { type: 'accounts' | 'usage' | 'standalone-archives' }
+  | { type: 'project'; projectId: string } | { type: 'project-group'; groupId: string | null }
+type MenuEntry = { key: number; screen: MenuScreen; opener: HTMLElement | null; projectsOverlay: boolean }
 type Scope = string | null | undefined
 const standaloneLabel = 'Standalone chats'
 
@@ -45,7 +52,9 @@ export default function App() {
   const [profileChoice, setProfileChoice] = useState('')
   const [modelChoices, setModelChoices] = useState<Record<string, ModelSettings>>({})
   const [permissionChoices, setPermissionChoices] = useState<Record<string, PermissionMode>>({})
-  const [view, setView] = useState<View>('chat')
+  const [workView, setWorkView] = useState<WorkView>('chat')
+  const [menuStack, setMenuStack] = useState<MenuEntry[]>([])
+  const menuCounter = useRef(0)
   const [inspector, setInspector] = useState(() => window.innerWidth > 1000)
   const [inspectorTab, setInspectorTab] = useState<'files' | 'changes'>('files')
   const [showProjects, setShowProjects] = useState(() => window.innerWidth > 820)
@@ -60,7 +69,12 @@ export default function App() {
   const [historyErrors, setHistoryErrors] = useState<Record<string, string>>({})
   const [error, setError] = useState('')
   const [changes, setChanges] = useState<Changes | null>(null)
-  const [projectName, setProjectName] = useState('')
+  const [collapsedGroups, setCollapsedGroups] = useState<string[]>(() => {
+    try {
+      const saved: unknown = JSON.parse(localStorage.getItem('kraiven-collapsed-project-folders') ?? '[]')
+      return Array.isArray(saved) ? saved.filter(id => typeof id === 'string') : []
+    } catch { return [] }
+  })
   const [activeChatPage, setActiveChatPage] = useState(0)
   const [renamingChat, setRenamingChat] = useState<{ id: string; title: string } | null>(null)
   const [copyNotice, setCopyNotice] = useState(false)
@@ -85,8 +99,11 @@ export default function App() {
   const inspectorToggle = useRef<HTMLButtonElement>(null)
   const projectsPanel = useRef<HTMLElement>(null)
   const content = useRef<HTMLElement>(null)
+  const activeMenu = menuStack.at(-1)
+  const screen = activeMenu?.screen
+  const view = screen?.type ?? workView
   const projectsOverlay = showProjects && width <= 820
-  const inspectorVisible = inspector && view !== 'usage'
+  const inspectorVisible = inspector && !activeMenu
   const inspectorOverlay = inspectorVisible && (width <= 620 || (showProjects && width <= 940))
   const overlay = projectsOverlay || inspectorOverlay
   const panels = panelSizes(width, showProjects && !projectsOverlay, inspectorVisible && !inspectorOverlay,
@@ -99,16 +116,22 @@ export default function App() {
   const scopeKey = standalone ? 'standalone' : scope ?? ''
   const projects = workspace.projects.filter(entry => !entry.archived)
   const project = projects.find(entry => entry.id === scope)
+  const parentGroup = workspace.projectGroups.find(group => group.id === project?.groupId)
+  const settingsProject = screen?.type === 'project' ? projects.find(entry => entry.id === screen.projectId) : undefined
+  const groupSettingsId = screen?.type === 'project-group' ? screen.groupId : null
+  const groupSettings = workspace.projectGroups.find(group => group.id === groupSettingsId)
   const folder: WorkspaceFolder | undefined = project ?? (standalone && standalonePath
     ? { id: null, name: standaloneLabel, path: standalonePath } : undefined)
   const folderId = folder?.id
   const chat = workspace.chats.find(entry => entry.id === chatId)
+  const { unread, recordCompletion } = useChatActivity(view === 'chat' && !overlay ? chatId : '')
   const thread = threads[chatId] ?? emptyThread
   const draft = drafts[editingKey]
-  const defaultProfileId = project?.defaultAccount
-    || workspace.accounts.find(entry => statuses[entry.id]?.account)?.id || workspace.accounts[0]?.id || ''
+  const workspaceProfileId = workspace.accounts.find(entry => statuses[entry.id]?.account)?.id || workspace.accounts[0]?.id || ''
+  const defaultProfileId = project?.defaultAccount || workspaceProfileId
   const profileId = chat?.accountId || profileChoice || defaultProfileId
-  const catalogProfileId = view === 'project' ? defaultProfileId : profileId
+  const catalogProfileId = screen?.type === 'project-group' ? workspaceProfileId
+    : settingsProject ? settingsProject.defaultAccount || workspaceProfileId : profileId
   const catalogOnline = !!statuses[catalogProfileId]?.account
   const profile = workspace.accounts.find(entry => entry.id === profileId)
   const online = !!statuses[profileId]?.account
@@ -117,7 +140,7 @@ export default function App() {
   const permissionMode = permissionChoices[modelKey] ?? chat?.permissionMode ?? 'ask'
   const modelSettings = modelChoices[modelKey] ?? (chat ? {
     model: chat.model, effort: chat.effort ?? null, serviceTier: chat.serviceTier ?? null,
-  } : projectModelSettings(project, modelCatalog[profileId]))
+  } : projectModelSettings(project, parentGroup, modelCatalog[profileId]))
   const inputKey = chatId || `new-${scopeKey}`
   const input = inputs[inputKey] ?? ''
   const activeProfile = profile ? statuses[profile.id]?.account : null
@@ -132,6 +155,7 @@ export default function App() {
   const selectedModel = resolveModel(modelCatalog[profileId] ?? [], modelSettings.model)
   const supportsImages = selectedModel?.inputModalities?.includes('image') ?? true
   const refresh = useCallback(() => setRevision(value => value + 1), [])
+  const recordChatCompletion = useEffectEvent(recordCompletion)
   useEffect(() => {
     if (!copyNotice) return
     const timeout = window.setTimeout(() => setCopyNotice(false), 2000)
@@ -210,7 +234,8 @@ export default function App() {
           setThreads(old => {
             const next = { ...old }
             ids.forEach(id => {
-              if (next[id]?.turnId) next[id] = disconnectThread(next[id], Date.now())
+              const thread = next[id]
+              if (thread?.turnId || thread?.approvals.length) next[id] = disconnectThread(thread, Date.now())
             })
             return next
           })
@@ -231,6 +256,7 @@ export default function App() {
       if (params?.threadId) {
         const id = params.threadId
         setThreads(old => ({ ...old, [id]: receive(old[id] ?? emptyThread, event) }))
+        if (method === 'turn/completed' && params.turn) recordChatCompletion(id, params.turn)
       } else if (method === 'serverRequest/resolved' && params?.requestId !== undefined) {
         const resolved = params.requestId
         setThreads(old => Object.fromEntries(Object.entries(old).map(([id, state]) => [id, {
@@ -279,11 +305,15 @@ export default function App() {
   }, [standaloneExpanded])
 
   useEffect(() => {
-    if (!standalone || standalonePath) return
+    localStorage.setItem('kraiven-collapsed-project-folders', JSON.stringify(collapsedGroups))
+  }, [collapsedGroups])
+
+  useEffect(() => {
+    if ((!standalone && view !== 'standalone-archives') || standalonePath) return
     let current = true
     getStandaloneFolder().then(path => { if (current) setStandalonePath(path) }, value => { if (current) report(value) })
     return () => { current = false }
-  }, [standalone, standalonePath, report])
+  }, [standalone, standalonePath, view, report])
 
   useEffect(() => {
     if (folderId === undefined) return
@@ -340,19 +370,24 @@ export default function App() {
   useEffect(() => {
     const panel = projectsOverlay ? projectsPanel.current
       : inspectorOverlay ? document.querySelector<HTMLElement>('.inspector') : null
-    if (!panel) return
-    if (!panel.contains(document.activeElement)) panel.focus()
-    const escape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
-      event.preventDefault()
-      if (projectsOverlay) {
-        setShowProjects(false)
-        projectsToggle.current?.focus()
-      } else closeInspector()
-    }
+    if (panel && !panel.contains(document.activeElement)) panel.focus()
+  }, [inspectorOverlay, projectsOverlay])
+
+  const escape = useEffectEvent((event: KeyboardEvent) => {
+    if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.repeat) return
+    if (!overlay && !activeMenu) return
+    event.preventDefault()
+    if (projectsOverlay) {
+      setShowProjects(false)
+      projectsToggle.current?.focus()
+    } else if (inspectorOverlay) closeInspector()
+    else closeMenu()
+  })
+
+  useEffect(() => {
     window.addEventListener('keydown', escape)
     return () => window.removeEventListener('keydown', escape)
-  }, [closeInspector, inspectorOverlay, projectsOverlay])
+  }, [])
 
   function leaveProjects() {
     if (projectsOverlay) {
@@ -361,10 +396,32 @@ export default function App() {
     }
   }
 
+  function openMenu(screen: MenuScreen) {
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    const entry = { key: ++menuCounter.current, screen, opener, projectsOverlay }
+    setMenuStack(stack => [...stack, entry])
+    if (projectsOverlay) setShowProjects(false)
+    requestAnimationFrame(() => {
+      if (!content.current?.contains(document.activeElement)) content.current?.focus()
+    })
+  }
+
+  function closeMenu() {
+    if (!activeMenu) return
+    setMenuStack(stack => stack.slice(0, -1))
+    const restoreSidebar = activeMenu.projectsOverlay && width <= 820
+    if (restoreSidebar) setShowProjects(true)
+    requestAnimationFrame(() => {
+      const { opener } = activeMenu
+      if (opener?.isConnected && opener.getClientRects().length && !opener.closest('[inert]')) {
+        opener.focus({ preventScroll: true })
+      } else if (!restoreSidebar) content.current?.focus({ preventScroll: true })
+    })
+  }
+
   function openAccounts() {
-    leaveProjects()
-    if (inspectorOverlay) setInspector(false)
-    setView('accounts')
+    if (screen?.type === 'accounts') closeMenu()
+    else openMenu({ type: 'accounts' })
   }
 
   function switchWorkspace(id: Scope) {
@@ -378,7 +435,8 @@ export default function App() {
       setProfileChoice('')
     }
     setScope(id)
-    setView('chat')
+    setWorkView('chat')
+    setMenuStack([])
     leaveProjects()
   }
 
@@ -389,7 +447,8 @@ export default function App() {
     else setActiveChatPage(0)
     setModelChoices(old => Object.fromEntries(Object.entries(old).filter(([key]) => key !== draftModelKey)))
     setPermissionChoices(old => Object.fromEntries(Object.entries(old).filter(([key]) => key !== draftModelKey)))
-    setView('chat')
+    setWorkView('chat')
+    setMenuStack([])
   }
 
   function newStandaloneChat() {
@@ -400,22 +459,66 @@ export default function App() {
   }
 
   function openStandaloneArchives() {
-    switchWorkspace(null)
-    if (inspectorOverlay) setInspector(false)
-    setView('standalone-archives')
+    if (screen?.type !== 'standalone-archives') openMenu({ type: 'standalone-archives' })
+    else leaveProjects()
   }
 
   function openProjectSettings(item: Project) {
-    switchWorkspace(item.id)
-    if (inspectorOverlay) setInspector(false)
-    setProjectName(item.name)
-    setView('project')
+    if (screen?.type !== 'project' || screen.projectId !== item.id) openMenu({ type: 'project', projectId: item.id })
+    else leaveProjects()
+  }
+
+  function openGroupSettings(id: string | null) {
+    if (screen?.type !== 'project-group' || screen.groupId !== id) openMenu({ type: 'project-group', groupId: id })
+    else leaveProjects()
+  }
+
+  function expandGroup(id: string) {
+    setCollapsedGroups(old => old.filter(groupId => groupId !== id))
+  }
+
+  async function changeProjectGroup(item: Project, groupId: string | null) {
+    try {
+      const saved = await moveProject(item.id, groupId)
+      updateWorkspace(old => ({
+        ...old,
+        projects: old.projects.map(project => project.id === saved.id ? { ...project, groupId: saved.groupId } : project),
+      }))
+      if (groupId) expandGroup(groupId)
+    } catch (value) { report(value) }
+  }
+
+  async function saveGroupName(menuKey: number, groupId: string | null, name: string) {
+    if (groupId) {
+      const saved = await renameProjectGroup(groupId, name)
+      updateWorkspace(old => ({
+        ...old,
+        projectGroups: old.projectGroups.map(group => group.id === saved.id ? { ...group, name: saved.name } : group),
+      }))
+    } else {
+      const created = await createProjectGroup(name)
+      updateWorkspace(old => ({ ...old, projectGroups: [...old.projectGroups, created] }))
+      setMenuStack(stack => stack.map(entry => entry.key === menuKey
+        ? { ...entry, screen: { type: 'project-group', groupId: created.id } } : entry))
+    }
+  }
+
+  async function removeGroup(group: ProjectGroup) {
+    await removeProjectGroup(group.id)
+    updateWorkspace(old => ({
+      ...old,
+      projectGroups: old.projectGroups.filter(entry => entry.id !== group.id),
+      projects: old.projects.map(item => item.groupId === group.id ? { ...item, groupId: null } : item),
+    }))
+    expandGroup(group.id)
+    setMenuStack(stack => stack.filter(entry => entry.screen.type !== 'project-group' || entry.screen.groupId !== group.id))
   }
 
   function openChat(chat: Chat) {
     if (chat.projectId !== scope) switchWorkspace(chat.projectId)
     setChatId(chat.id)
-    setView('chat')
+    setWorkView('chat')
+    setMenuStack([])
     leaveProjects()
   }
 
@@ -433,6 +536,7 @@ export default function App() {
       const data = await getWorkspace()
       updateWorkspace(data)
       if (currentWorkspace.current === item.id) switchWorkspace(data.projects.find(project => !project.archived)?.id)
+      else setMenuStack(stack => stack.filter(entry => entry.screen.type !== 'project' || entry.screen.projectId !== item.id))
     } catch (value) { report(value) }
   }
 
@@ -474,7 +578,10 @@ export default function App() {
       { label: 'Open chat', icon: MessageSquare, run: () => openChat(entry) },
       { label: 'Rename chat…', icon: Pencil, run: () => {
         if (entry.archived && entry.projectId === null && view !== 'standalone-archives') openStandaloneArchives()
-        else if (entry.archived && project && view !== 'project') openProjectSettings(project)
+        else if (entry.archived && entry.projectId !== null && settingsProject?.id !== entry.projectId) {
+          const owner = projects.find(item => item.id === entry.projectId)
+          if (owner) openProjectSettings(owner)
+        }
         if (!entry.archived) {
           if (inspectorOverlay) setInspector(false)
           setShowProjects(true)
@@ -489,6 +596,7 @@ export default function App() {
   }
 
   function renderChatRow(entry: Chat) {
+    const activity = chatActivity(threads[entry.id], pendingChat === entry.id, unread.has(entry.id))
     return renamingChat?.id === entry.id ? <form key={entry.id} className="chat-rename" onSubmit={event => {
       event.preventDefault()
       const title = renamingChat.title.trim()
@@ -506,22 +614,28 @@ export default function App() {
         }}/>
       <button type="submit" className="icon-btn" title="Save chat name" aria-label="Save chat name"
         disabled={!renamingChat.title.trim()}><Check size={15}/></button>
-    </form> : <button key={entry.id} className={'chat-row ' + (chatId === entry.id && view === 'chat' ? 'selected' : '')}
+    </form> : <button key={entry.id} className={`chat-row ${activity ?? ''} ${chatId === entry.id && view === 'chat' ? 'selected' : ''}`}
       title={entry.title} aria-current={chatId === entry.id && view === 'chat' ? 'true' : undefined}
       {...context.bind(`Options for ${entry.title}`, () => chatMenu(entry))}
       onClick={() => openChat(entry)}>
       <MessageSquare size={14}/><span>{entry.title}</span>
-      {!!threads[entry.id]?.approvals.length && <i className="approval-dot" title="Approval pending"/>}
+      {activity && <ChatActivityIcon activity={activity}/>}
     </button>
   }
 
-  async function pickProject() {
+  async function pickProject(groupId: string | null = null) {
     if (!available) { report('Open the Kraiven desktop app to select a folder.'); return }
     try {
       const path = await chooseFolder()
       if (typeof path !== 'string') return
-      const next = await addProject(path)
-      updateWorkspace(await getWorkspace())
+      const next = await addProject(path, groupId)
+      updateWorkspace(old => ({
+        ...old,
+        projects: old.projects.some(item => item.id === next.id)
+          ? old.projects.map(item => item.id === next.id ? next : item)
+          : [...old.projects, next],
+      }))
+      if (next.groupId) expandGroup(next.groupId)
       switchWorkspace(next.id)
     } catch (value) { report(value) }
   }
@@ -666,7 +780,7 @@ export default function App() {
       }
       if (currentWorkspace.current === id) {
         setEditingKey(key)
-        setView('editor')
+        setWorkView('editor')
       }
     } catch (value) { report(value) }
   }, [drafts, folderId, report, scopeKey])
@@ -686,7 +800,7 @@ export default function App() {
       })
       if (currentEditingKey.current === key) {
         setEditingKey('')
-        setView(current => current === 'editor' ? 'chat' : current)
+        setWorkView('chat')
       }
     } catch (value) { report(value) }
     finally { closingFile.current = false }
@@ -696,7 +810,7 @@ export default function App() {
     if (view === 'editor' && draft) void closeFile()
     else if (view === 'chat' && chatId) {
       setChatId('')
-      if (draft) setView('editor')
+      if (draft) setWorkView('editor')
     }
   })
 
@@ -732,7 +846,82 @@ export default function App() {
 
   const activeChats = paginateChats(workspace.chats.filter(item => item.projectId === scope && !item.archived).reverse(), activeChatPage)
   const standaloneChats = paginateChats(workspace.chats.filter(item => item.projectId === null && !item.archived).reverse(), standalonePage)
-  const archivedChats = workspace.chats.filter(item => item.projectId === scope && item.archived).reverse()
+  function archivedChats(projectId: string | null) {
+    return workspace.chats.filter(item => item.projectId === projectId && item.archived).reverse()
+  }
+
+  function renderMenu({ key, screen }: MenuEntry) {
+    switch (screen.type) {
+      case 'usage': return <Usage projects={workspace.projects} accounts={workspace.accounts} revision={usageRevision}/>
+      case 'accounts': return <Accounts profiles={workspace.accounts} statuses={statuses} activeLogin={activeLogin} pending={pendingProfile}
+        addProfile={createProfile} operate={(id, op) => void operateProfile(id, op)} usedProfiles={new Set(workspace.chats.map(item => item.accountId))}/>
+      case 'project-group': {
+        const group = workspace.projectGroups.find(item => item.id === screen.groupId)
+        const groupId = screen.groupId
+        if (groupId && !group) return null
+        return <ProjectGroupSettings key={groupId ?? 'new'}
+          group={group} catalog={modelCatalog[workspaceProfileId]} online={!!statuses[workspaceProfileId]?.account}
+          onSaveName={name => saveGroupName(key, groupId, name)} onError={report}
+          onAddProject={() => { if (groupId) void pickProject(groupId) }}
+          onRemove={async () => { if (group) await removeGroup(group) }}
+          onSaveDefaults={async defaults => {
+            if (!groupId) return
+            const saved = await setProjectGroupModelDefaults(groupId, defaults)
+            updateWorkspace(old => ({
+              ...old,
+              projectGroups: old.projectGroups.map(group => group.id === saved.id
+                ? { ...group, defaultModel: saved.defaultModel, defaultEffort: saved.defaultEffort } : group),
+            }))
+          }}/>
+      }
+      case 'project': {
+        const item = projects.find(project => project.id === screen.projectId)
+        if (!item) return null
+        const accountId = item.defaultAccount || workspaceProfileId
+        return <ProjectSettings project={item} groups={workspace.projectGroups} accounts={workspace.accounts}
+          catalog={modelCatalog[accountId]} online={!!statuses[accountId]?.account}
+          archivedChats={archivedChats(item.id)} busy={projectBusy(item)} onError={report}
+          onSaved={change => {
+            updateWorkspace(old => ({ ...old, projects: old.projects.map(project => project.id === item.id ? { ...project, ...change } : project) }))
+            if ('defaultAccount' in change && currentWorkspace.current === item.id) setProfileChoice('')
+          }}
+          onMove={groupId => changeProjectGroup(item, groupId)} onRemove={() => void removeProject(item)}
+          renderChat={renderChatRow} restore={entry => void saveChat(entry, { archived: false })}/>
+      }
+      case 'standalone-archives': return <section className="project-settings">
+        <div className="page-heading"><h1>{standaloneLabel}</h1><p className="path-label">{standalonePath}</p></div>
+        <ArchivedChats chats={archivedChats(null)} renderChat={renderChatRow} restore={entry => void saveChat(entry, { archived: false })}/>
+      </section>
+    }
+  }
+  const breadcrumbProject = settingsProject ?? project
+  const projectActivity = new Map<string | null, ChatActivity>()
+  for (const entry of workspace.chats) {
+    if (entry.archived) continue
+    const activity = chatActivity(threads[entry.id], pendingChat === entry.id, unread.has(entry.id))
+    const highest = higherActivity(projectActivity.get(entry.projectId), activity)
+    if (highest) projectActivity.set(entry.projectId, highest)
+  }
+  const standaloneActivity = projectActivity.get(null)
+  function renderProjectRow(item: Project) {
+    const activity = pendingChat === `new-${item.id}` ? higherActivity(projectActivity.get(item.id), 'working') : projectActivity.get(item.id)
+    return <section key={item.id} className="project-group">
+      <button className={'project-row ' + (item.id === scope && view !== 'project-group' ? 'selected' : '')} title={item.path}
+        aria-current={item.id === scope && view !== 'project-group' ? 'true' : undefined}
+        {...context.bind(`Project options for ${item.name}`, () => projectMenu(item))}
+        onClick={() => switchWorkspace(item.id)}>
+        {item.id === scope ? <FolderOpen size={16}/> : <Folder size={16}/>}<span>{item.name}</span>
+        {activity && <ChatActivityIcon activity={activity}/>}
+      </button>
+      {item.id === scope && view !== 'project-group' && <div className="project-chats">
+        <button className="new-chat" onClick={newChat}><Plus size={15}/> New chat</button>
+        {activeChats.items.map(renderChatRow)}
+        <ChatPagination label="Active chat pages" page={activeChats.page} offset={activeChats.offset}
+          total={activeChats.total} onPage={setActiveChatPage}/>
+      </div>}
+    </section>
+  }
+
   return <div className={`shell ${showProjects ? 'with-projects' : ''} ${inspectorVisible ? 'with-inspector' : ''} ${macTitleBar ? 'mac-titlebar' : ''}`} style={panelStyle}
     onDragOver={event => { if (event.dataTransfer.types.includes('Files')) event.preventDefault() }}
     onDrop={event => { if (event.dataTransfer.files.length) event.preventDefault() }}>
@@ -742,12 +931,14 @@ export default function App() {
         <button ref={projectsToggle} className="icon-btn" title="Toggle projects" aria-label="Toggle projects" aria-pressed={showProjects}
           onClick={() => { if (!showProjects && width <= 940) setInspector(false); setShowProjects(old => !old) }}><PanelLeft size={17}/></button>
         <span className="breadcrumb-divider"/>
-        <Folder size={15}/>
-        {project
-          ? <span className="crumb-project" data-tauri-drag-region="false" title={project.path} tabIndex={showProjects ? undefined : 0}
-            {...context.bind(`Project options for ${project.name}`, () => projectMenu(project))}>{project.name}</span>
+        {view === 'project-group' ? <FolderTree size={15}/> : <Folder size={15}/>}
+        {view === 'project-group' ? <span className="crumb-project">{groupSettings?.name ?? 'New project folder'}</span>
+          : view === 'standalone-archives' ? <span className="crumb-project">{standaloneLabel}</span>
+          : breadcrumbProject
+          ? <span className="crumb-project" data-tauri-drag-region="false" title={breadcrumbProject.path} tabIndex={showProjects ? undefined : 0}
+            {...context.bind(`Project options for ${breadcrumbProject.name}`, () => projectMenu(breadcrumbProject))}>{breadcrumbProject.name}</span>
           : <span className="crumb-project" title={folder?.path}>{standalone ? standaloneLabel : 'Workspace'}</span>}
-        {folder && <><ChevronRight size={13}/>{view === 'chat' && chat
+        {(folder || activeMenu) && view !== 'project-group' && <><ChevronRight size={13}/>{view === 'chat' && chat
           ? <span className="crumb-title" data-tauri-drag-region="false" title={chat.title} tabIndex={showProjects ? undefined : 0}
             {...context.bind(`Options for ${chat.title}`, () => chatMenu(chat))}>{chat.title}</span>
           : <span className="crumb-title">{view === 'usage' ? 'Usage' : view === 'accounts' ? 'Accounts' : view === 'project' ? 'Settings' : view === 'standalone-archives' ? 'Archived'
@@ -755,37 +946,66 @@ export default function App() {
       </div>
       <div className="top-actions">
         <button className={'account-trigger ' + (view === 'usage' ? 'active' : '')} aria-pressed={view === 'usage'} aria-label="Usage"
-          onClick={() => { leaveProjects(); setView(view === 'usage' ? 'chat' : 'usage') }}>
+          onClick={() => view === 'usage' ? closeMenu() : openMenu({ type: 'usage' })}>
           <ChartNoAxesColumnIncreasing size={17}/><span>Usage</span>
         </button>
-        <button className={'account-trigger ' + (view === 'accounts' ? 'active' : '')} aria-pressed={view === 'accounts'} onClick={() => view === 'accounts' ? setView('chat') : openAccounts()}>
+        <button className={'account-trigger ' + (view === 'accounts' ? 'active' : '')} aria-pressed={view === 'accounts'}
+          aria-label="Accounts" title={activeProfile ? profile?.label : 'Accounts'} onClick={openAccounts}>
           <CircleUserRound size={17}/><span>{activeProfile ? profile?.label : 'Accounts'}</span>
         </button>
-        {view !== 'usage' && <button ref={inspectorToggle} className="icon-btn" title="Toggle file explorer" aria-label="Toggle file explorer" aria-pressed={inspector}
-          onClick={() => { if (!inspector && width <= 820) setShowProjects(false); setInspector(value => !value) }}><PanelRight size={17}/></button>}
+        {activeMenu
+          ? <button type="button" className="icon-btn" title="Close (Esc)" aria-label="Close screen" aria-keyshortcuts="Escape"
+            onClick={closeMenu}><X size={18}/></button>
+          : <button ref={inspectorToggle} className="icon-btn" title="Toggle file explorer" aria-label="Toggle file explorer" aria-pressed={inspector}
+            onClick={() => { if (!inspector && width <= 820) setShowProjects(false); setInspector(value => !value) }}><PanelRight size={17}/></button>}
       </div>
     </header>
 
     {showProjects && <aside ref={projectsPanel} className="sidebar" tabIndex={-1} inert={inspectorOverlay && !projectsOverlay} aria-label="Projects and chats">
       <PanelResizer panel="projects" size={panels.projects} onResize={projectsWidth.update}/>
-      <div className="sidebar-title"><h2>Projects</h2><button className="icon-btn" title="Add project" aria-label="Add project" onClick={() => void pickProject()}><Plus size={17}/></button></div>
+      <div className="sidebar-title">
+        <h2>Projects</h2>
+        <div className="sidebar-actions">
+          <button type="button" className="icon-btn" title="New project folder" aria-label="New project folder"
+            disabled={!ready} onClick={() => openGroupSettings(null)}><FolderPlus size={17}/></button>
+          <button type="button" className="icon-btn" title="Add project" aria-label="Add project" onClick={() => void pickProject()}><Plus size={17}/></button>
+        </div>
+      </div>
       <div className="sidebar-scroll">
-        {projects.map(item => <section key={item.id} className="project-group">
-          <button className={'project-row ' + (item.id === scope ? 'selected' : '')} title={item.path}
-            aria-current={item.id === scope ? 'true' : undefined}
-            {...context.bind(`Project options for ${item.name}`, () => projectMenu(item))}
-            onClick={() => switchWorkspace(item.id)}>
-            {item.id === scope ? <FolderOpen size={16}/> : <Folder size={16}/>}<span>{item.name}</span>
-            {workspace.chats.some(entry => entry.projectId === item.id && threads[entry.id]?.turnId) && <i className="live-dot" title="Task running"/>}
-          </button>
-          {item.id === scope && <div className="project-chats">
-            <button className="new-chat" onClick={newChat}><Plus size={15}/> New chat</button>
-            {activeChats.items.map(renderChatRow)}
-            <ChatPagination label="Active chat pages" page={activeChats.page} offset={activeChats.offset}
-              total={activeChats.total} onPage={setActiveChatPage}/>
-          </div>}
-        </section>)}
-        {!projects.length && <p className="sidebar-empty">{ready ? 'Your project folders will appear here.' : 'Loading projects…'}</p>}
+        {workspace.projectGroups.map(group => {
+          const expanded = !collapsedGroups.includes(group.id)
+          const selected = view === 'project-group' ? groupSettingsId === group.id : !expanded && parentGroup?.id === group.id
+          const children = projects.filter(item => item.groupId === group.id)
+          const activity = !expanded && children.reduce<ChatActivity | undefined>(
+            (highest, item) => higherActivity(highest, projectActivity.get(item.id)), undefined)
+          const childListId = `project-folder-${group.id}`
+          return <section key={group.id} className="project-folder">
+            <div className={`project-folder-header ${selected ? 'selected' : ''}`}>
+              <button type="button" className="project-row project-folder-toggle" title={group.name}
+                aria-expanded={expanded} aria-controls={childListId}
+                {...context.bind(`Folder options for ${group.name}`, () => [
+                  { label: 'Add project', icon: Plus, run: () => void pickProject(group.id) },
+                  { label: 'Folder settings', icon: SlidersHorizontal, run: () => openGroupSettings(group.id) },
+                ])}
+                onClick={() => setCollapsedGroups(old => expanded ? [...old, group.id] : old.filter(id => id !== group.id))}>
+                {expanded ? <ChevronDown size={13}/> : <ChevronRight size={13}/>}
+                <FolderTree size={16}/><span>{group.name}</span>
+                {activity && <ChatActivityIcon activity={activity}/>}
+              </button>
+              <button type="button" className="icon-btn project-folder-settings" title="Folder settings"
+                aria-label={`Folder settings for ${group.name}`} aria-current={view === 'project-group' && selected ? 'page' : undefined}
+                onClick={() => openGroupSettings(group.id)}><SlidersHorizontal size={15}/></button>
+            </div>
+            <div id={childListId} className="project-folder-children" hidden={!expanded}>
+              {expanded && children.map(renderProjectRow)}
+              {expanded && !children.length && <button type="button" className="new-chat" onClick={() => void pickProject(group.id)}>
+                <Plus size={14}/> Add project
+              </button>}
+            </div>
+          </section>
+        })}
+        {projects.filter(item => !workspace.projectGroups.some(group => group.id === item.groupId)).map(renderProjectRow)}
+        {!projects.length && !workspace.projectGroups.length && <p className="sidebar-empty">{ready ? 'Your projects will appear here.' : 'Loading projects…'}</p>}
         <section className="standalone-group" aria-label="Standalone chats">
           <div className="standalone-heading">
             <button type="button" className="standalone-toggle" aria-expanded={standaloneExpanded}
@@ -797,6 +1017,7 @@ export default function App() {
               onClick={() => setStandaloneExpanded(expanded => !expanded)}>
               {standaloneExpanded ? <ChevronDown size={14}/> : <ChevronRight size={14}/>}
               <span>{standaloneLabel}</span>
+              {standaloneActivity && <ChatActivityIcon activity={standaloneActivity}/>}
             </button>
             <button className="icon-btn" type="button" title="New standalone chat" aria-label="New standalone chat"
               onClick={newStandaloneChat}><Plus size={17}/></button>
@@ -815,61 +1036,22 @@ export default function App() {
 
     <main ref={content} tabIndex={-1} inert={overlay}>
       {!!error && <div className="global-error" role="alert"><span>{error}</span><button className="icon-btn" aria-label="Dismiss notice" onClick={() => setError('')}><X size={15}/></button></div>}
-      {view === 'usage' ? <Usage projects={workspace.projects} accounts={workspace.accounts} revision={usageRevision}/>
-      : view === 'accounts' ? <Accounts profiles={workspace.accounts} statuses={statuses} activeLogin={activeLogin} pending={pendingProfile}
-        addProfile={createProfile} operate={(id, op) => void operateProfile(id, op)} usedProfiles={new Set(workspace.chats.map(item => item.accountId))}/>
-      : view === 'project' && project ? <section className="project-settings">
-        <div className="page-heading"><h1>{project.name}</h1><p className="path-label">{project.path}</p></div>
-        <form className="profile-form" onSubmit={async event => {
-          event.preventDefault()
-          try { await renameProject(project.id, projectName); updateWorkspace(await getWorkspace()) }
-          catch (value) { report(value) }
-        }}>
-          <label htmlFor="project-name">Project name</label>
-          <div><input id="project-name" value={projectName} maxLength={100} onChange={event => setProjectName(event.target.value)}/>
-            <button type="submit" className="secondary-button" disabled={!projectName.trim() || projectName.trim() === project.name}>Save name</button></div>
-        </form>
-        <label htmlFor="default-account">Default account</label>
-        <Select id="default-account" value={project.defaultAccount ?? ''} onChange={async event => {
-          const id = event.target.value || null
-          try { await setDefaultAccount(project.id, id); updateWorkspace(await getWorkspace()); setProfileChoice('') }
-          catch (value) { report(value) }
-        }}>
-          <option value="">Choose when starting a chat</option>{workspace.accounts.map(entry => <option key={entry.id} value={entry.id}>{entry.label}</option>)}
-        </Select>
-        <ProjectModelDefaults key={project.id} project={project}
-          catalog={modelCatalog[defaultProfileId]} online={!!statuses[defaultProfileId]?.account} onError={report}
-          onSaved={saved => updateWorkspace(old => ({
-            ...old,
-            projects: old.projects.map(item => item.id === saved.id
-              ? { ...item, defaultModel: saved.defaultModel, defaultEffort: saved.defaultEffort } : item),
-          }))}/>
-        <ArchivedChats key={project.id} chats={archivedChats} renderChat={renderChatRow}
-          restore={entry => void saveChat(entry, { archived: false })}/>
-        <div className="archive-project">
-          <button className="secondary-button" disabled={projectBusy(project)}
-            onClick={() => void removeProject(project)}>Remove from projects</button>
-          <p>Add the folder again to restore its chats.</p>
-        </div>
-      </section>
-      : view === 'standalone-archives' && standalone ? <section className="project-settings">
-        <div className="page-heading"><h1>{standaloneLabel}</h1><p className="path-label">{standalonePath}</p></div>
-        <ArchivedChats key="standalone" chats={archivedChats} renderChat={renderChatRow}
-          restore={entry => void saveChat(entry, { archived: false })}/>
-      </section>
-      : <>
+      {menuStack.map(entry => <Activity key={entry.key} mode={entry === activeMenu ? 'visible' : 'hidden'}>
+        {renderMenu(entry)}
+      </Activity>)}
+      <Activity mode={activeMenu ? 'hidden' : 'visible'}>
         {folder && draft && <div className="work-tabs">
-          <button aria-pressed={view === 'chat'} className={view === 'chat' ? 'current' : ''} onClick={() => setView('chat')}><MessageSquare size={14}/> Chat</button>
-          <div className={`file-tab ${view === 'editor' ? 'current' : ''}`}>
-            <button type="button" className="file-tab-label" aria-pressed={view === 'editor'} onClick={() => setView('editor')}>
+          <button aria-pressed={workView === 'chat'} className={workView === 'chat' ? 'current' : ''} onClick={() => setWorkView('chat')}><MessageSquare size={14}/> Chat</button>
+          <div className={`file-tab ${workView === 'editor' ? 'current' : ''}`}>
+            <button type="button" className="file-tab-label" aria-pressed={workView === 'editor'} onClick={() => setWorkView('editor')}>
               <FileCode2 size={14}/><span>{draft.path.split('/').pop()}</span>{isDirty(draft) && <i className="unsaved-dot" title="Unsaved"/>}
             </button>
             <button type="button" className="file-tab-close" title="Close file" aria-label="Close file"
-              aria-keyshortcuts={view === 'editor' ? 'Meta+W' : undefined} disabled={savingKey === editingKey}
+              aria-keyshortcuts={workView === 'editor' ? 'Meta+W' : undefined} disabled={savingKey === editingKey}
               onClick={() => void closeFile()}><X size={14}/></button>
           </div>
         </div>}
-        {view === 'editor' && draft ? <Editor key={editingKey} draft={draft} saving={savingKey === editingKey} error={editorError}
+        {workView === 'editor' && draft ? <Editor key={editingKey} draft={draft} saving={savingKey === editingKey} error={editorError}
           onChange={value => setDrafts(old => ({ ...old, [editingKey]: { ...old[editingKey], value } }))}
           onSave={() => void writeFile()} onReload={() => void openFile(draft.path, true)}/>
         : <Conversation folder={folder} standalone={standalone} chat={chat} thread={thread} profiles={workspace.accounts} profileId={profileId} online={online}
@@ -885,22 +1067,24 @@ export default function App() {
           stop={() => { if (chatId && thread.turnId) void codex({ type: 'interrupt', chatId, turnId: thread.turnId }).catch(report) }}
           addProject={() => void pickProject()} newStandaloneChat={newStandaloneChat} openAccounts={openAccounts} respond={respond}
           openFile={openFile}/>}
-      </>}
+      </Activity>
     </main>
 
-    {inspectorVisible && <Inspector key={scopeKey} folder={folder} tab={inspectorTab} setTab={setInspectorTab}
-      revision={revision} changes={changes} gitError={gitError} refresh={refresh} activePath={draft?.path}
-      openFile={path => {
-        void openFile(path).then(() => { if (inspectorOverlay) { setInspector(false); requestAnimationFrame(() => content.current?.focus()) } })
-      }} onClose={closeInspector} turnDiff={thread.diff} inactive={projectsOverlay}
-      bindMenu={context.bind} copyPath={path => void copyText(path)}
-      reveal={path => { if (folderId !== undefined) void revealProjectItem(folderId, path).catch(report) }}
-      resizeHandle={<PanelResizer panel="inspector" size={panels.inspector} onResize={inspectorWidth.update}/>}/>}
+    {inspector && <Activity mode={inspectorVisible ? 'visible' : 'hidden'}>
+      <Inspector key={scopeKey} folder={folder} tab={inspectorTab} setTab={setInspectorTab}
+        revision={revision} changes={changes} gitError={gitError} refresh={refresh} activePath={draft?.path}
+        openFile={path => {
+          void openFile(path).then(() => { if (inspectorOverlay) { setInspector(false); requestAnimationFrame(() => content.current?.focus()) } })
+        }} onClose={closeInspector} turnDiff={thread.diff} inactive={projectsOverlay}
+        bindMenu={context.bind} copyPath={path => void copyText(path)}
+        reveal={path => { if (folderId !== undefined) void revealProjectItem(folderId, path).catch(report) }}
+        resizeHandle={<PanelResizer panel="inspector" size={panels.inspector} onResize={inspectorWidth.update}/>}/>
+    </Activity>}
 
     <footer className="statusbar" inert={overlay}>
       <span className="status-location" title={folder?.path}>{changes?.branch ? <GitBranch size={13}/> : <Folder size={13}/>}
         {changes?.branch ?? folder?.name ?? 'Local workspace'}</span>
-      {!!changes?.files.length && <button onClick={() => { if (view === 'usage') setView('chat'); setInspector(true); setInspectorTab('changes') }}>{changes.files.length} {changes.files.length === 1 ? 'change' : 'changes'}</button>}
+      {!!changes?.files.length && <button onClick={() => { setMenuStack([]); setInspector(true); setInspectorTab('changes') }}>{changes.files.length} {changes.files.length === 1 ? 'change' : 'changes'}</button>}
       <span className={'status-codex ' + (online ? 'online' : '')}><i/>{online ? `Codex · ${profile?.label}` : 'Codex disconnected'}</span>
     </footer>
     <div className={copyNotice ? 'copy-notice' : 'visually-hidden'} role="status">{copyNotice ? 'Copied to clipboard' : ''}</div>
