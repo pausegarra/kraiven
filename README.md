@@ -1,48 +1,50 @@
 # Kraiven
 
-App de escritorio local para trabajar con Codex en varios proyectos y cuentas de ChatGPT.
+A local desktop app for working with Codex across multiple projects and ChatGPT accounts.
 
-## Desarrollo en macOS
+## Development on macOS
 
-Requiere Node.js 22.12 o posterior, Rust, Git, herramientas de línea de comandos de Xcode y la CLI de Codex. Protocolo verificado con Codex CLI 0.177.4.
+Requires Node.js 22.12 or later, Rust, Git, the Xcode Command Line Tools, and the Codex CLI. The protocol was verified with Codex CLI 0.177.4.
 
 ```sh
 npm ci
 npm run tauri dev
 ```
 
-Para generar la app local:
+Build the local app with Tauri.
 
 ```sh
 npm run tauri build -- --bundles app
 ```
 
-El bundle queda en `src-tauri/target/release/bundle/macos/Kraiven.app`.
+The app bundle is written to `src-tauri/target/release/bundle/macos/Kraiven.app`.
 
-## Uso
+## Usage
 
-1. Añade una carpeta desde **Projects**.
-2. En **Accounts**, nombra un perfil y completa el acceso de ChatGPT en el navegador. Crea un perfil por cuenta o espacio de ChatGPT.
-3. En **Project settings**, desde el menú de clic derecho del proyecto, puedes guardar la cuenta, el modelo y el razonamiento predeterminados para chats nuevos. En el chat, abre el selector de modelo para cambiar el próximo mensaje.
-4. Abre un archivo desde **Files** y pulsa `⌘S` para guardarlo con el editor abierto. Acepta texto UTF-8 de hasta 2 MiB.
-5. Revisa cambios preparados, sin preparar y archivos nuevos desde **Changes**. La vista de **Accounts** muestra los límites y fechas de reinicio devueltos por Codex.
-6. Abre **Usage** en la barra superior para ver los tokens de las sesiones locales de Kraiven. Filtra por cuenta, proyecto y fechas UTC, o selecciona una barra para ver el detalle de esos días. El desglose incluye agentes, proyectos, cuentas, modelos y fechas.
+1. Add a project directory from **Projects**.
+2. In **Accounts**, name a profile and complete the ChatGPT sign-in in your browser. Create one profile per ChatGPT account or workspace.
+3. Right-click a project and open **Project settings** to save its default account, model, and reasoning effort for new chats. Use the model picker in a chat to change the settings for your next message.
+4. Open a file from **Files** and press `⌘S` to save it in the editor. The editor supports UTF-8 text files up to 2 MiB.
+5. Review staged and unstaged changes and new files in **Changes**. **Accounts** shows the usage limits and reset times reported by Codex.
+6. Open **Usage** in the top bar to see token counts for local Kraiven sessions. Filter by account, project, or UTC date range, or select a bar to see a breakdown for those days. Usage can be grouped by agent, project, account, model, or date.
 
-La sección plegable **Standalone chats** reúne los chats sin proyecto. Comparten la carpeta `standalone/` dentro del directorio de datos de Kraiven. El menú de la sección permite ver sus archivados y abrir la carpeta en Finder.
+Use the folder button in **Projects** to create a collapsible project group. Move existing projects into it from **Project settings → Project folder**. Projects can inherit the folder's default model and reasoning effort or override either setting independently.
 
-El chat muestra las actualizaciones de Codex mientras trabaja. Despliega la actividad para leer comandos y resultados, o un archivo de **Changed files** para ver el diff antes de la respuesta final.
+The collapsible **Standalone chats** section lists chats without a project. They share the `standalone/` folder inside Kraiven's local data directory. Use the section's context menu to view archived chats or reveal the folder in Finder.
 
-Adjunta imágenes PNG, JPEG, GIF o WebP con el clip del chat, pegándolas o arrastrándolas al cuadro de mensaje. Pulsa una imagen del chat para ampliarla. El aro junto a **Send message** muestra la última lectura de contexto reportada por Codex.
+Chats show live updates from Codex. Expand the activity log to read commands and results, or open a file under **Changed files** to inspect its diff before the final response. The sidebar marks chats that are running, have an unread result, or need a reply or approval. macOS notifications announce completed turns and requests that need your attention.
 
-En macOS, `⌘W` cierra la pestaña activa del editor o del chat. Arrastra el separador de cada barra lateral para ajustar su ancho. También puedes enfocar el separador y usar las flechas.
+Attach PNG, JPEG, GIF, or WebP images using the paperclip button, by pasting them, or by dragging them into the message box. Click an image in a chat to enlarge it. The ring next to **Send message** shows the latest context usage reported by Codex.
 
-El clic derecho abre las opciones de proyectos, chats, archivos y carpetas. Con teclado, enfoca una fila y pulsa `Shift+F10`. Los chats activos se muestran en páginas de 12. Desde **Archived chats** en **Project settings** puedes buscar, abrir y restaurar los chats archivados en una lista paginada.
+Press `Esc` or click the **×** in the top-right corner to close a secondary screen and return to the previous view. On macOS, `⌘W` closes the active editor or chat tab. To resize either sidebar, drag its divider or focus the divider and use the arrow keys.
 
-El selector **Permissions** del chat aplica el modo elegido al siguiente turno. **Ask for approval** te pide las aprobaciones. **Approve for me** las envía al revisor automático de Codex. **Full access** amplía el acceso a archivos y comandos del sistema y requiere confirmación.
+Right-click a project, chat, file, or folder for more options. With the keyboard, focus a row and press `Shift+F10`. Active chats are shown in pages of 12. In **Project settings → Archived chats**, you can search, open, and restore archived chats.
 
-Cada perfil tiene una carpeta local de Codex propia. La app enlaza cada conversación a su proyecto y perfil. Ante cambios externos en un archivo abierto, el editor comprueba la versión en disco antes de guardarlo.
+The chat's **Permissions** picker applies to the next turn. **Ask for approval** sends approval requests to you. **Approve for me** sends them to Codex's automatic reviewer. **Full access** expands access to files and system commands and requires confirmation.
 
-## Verificación
+Each profile has its own local Codex folder. Kraiven links each conversation to its project and profile. Before saving an open file, the editor checks whether the version on disk has changed.
+
+## Verification
 
 ```sh
 npm run build
