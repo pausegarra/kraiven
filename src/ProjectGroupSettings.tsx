@@ -1,12 +1,15 @@
 import { useId, useState } from 'react'
-import type { Model, ModelDefaults, ProjectGroup } from './api'
+import type { Model, ModelDefaults, Profile, ProjectGroup } from './api'
+import { DefaultAccountPicker } from './DefaultAccountPicker'
 import { ProjectModelDefaults } from './ProjectModelDefaults'
 
-export function ProjectGroupSettings({ group, catalog, online, onSaveName, onSaveDefaults, onAddProject, onRemove, onError }: {
+export function ProjectGroupSettings({ group, accounts, catalog, online, onSaveName, onSaveAccount, onSaveDefaults, onAddProject, onRemove, onError }: {
   group: ProjectGroup | undefined
+  accounts: Profile[]
   catalog: Model[] | undefined
   online: boolean
   onSaveName: (name: string) => Promise<void>
+  onSaveAccount: (accountId: string | null) => Promise<void>
   onSaveDefaults: (defaults: ModelDefaults) => Promise<void>
   onAddProject: () => void
   onRemove: () => Promise<void>
@@ -43,6 +46,7 @@ export function ProjectGroupSettings({ group, catalog, online, onSaveName, onSav
       </div>
     </form>
     {group && <>
+      <DefaultAccountPicker accounts={accounts} accountId={group.defaultAccount} onSave={onSaveAccount} onError={onError}/>
       <ProjectModelDefaults defaults={group} group catalog={catalog} online={online} onSave={onSaveDefaults} onError={onError}/>
       <div className="project-group-actions">
         <button type="button" className="secondary-button" disabled={saving} onClick={onAddProject}>Add project</button>

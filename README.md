@@ -28,7 +28,7 @@ The app bundle is written to `src-tauri/target/release/bundle/macos/Kraiven.app`
 5. Review staged and unstaged changes and new files in **Changes**. **Accounts** shows the usage limits and reset times reported by Codex.
 6. Open **Usage** in the top bar to see token counts for local Kraiven sessions. Filter by account, project, or UTC date range, or select a bar to see a breakdown for those days. Usage can be grouped by agent, project, account, model, or date.
 
-Use the folder button in **Projects** to create a collapsible project group. Move existing projects into it from **Project settings → Project folder**. Projects can inherit the folder's default model and reasoning effort or override either setting independently.
+Use the folder button in **Projects** to create a collapsible project group. Move existing projects into it from **Project settings → Project folder**. Projects can inherit the folder's default account, model, and reasoning effort or override each setting independently.
 
 The collapsible **Standalone chats** section lists chats without a project. They share the `standalone/` folder inside Kraiven's local data directory. Use the section's context menu to view archived chats or reveal the folder in Finder.
 
@@ -40,7 +40,7 @@ Press `Esc` or click the **×** in the top-right corner to close a secondary scr
 
 Right-click a project, chat, file, or folder for more options. With the keyboard, focus a row and press `Shift+F10`. Active chats are shown in pages of 12. In **Project settings → Archived chats**, you can search, open, and restore archived chats.
 
-The chat's **Permissions** picker applies to the next turn. **Ask for approval** sends approval requests to you. **Approve for me** sends them to Codex's automatic reviewer. **Full access** expands access to files and system commands and requires confirmation.
+The **Permissions** picker saves a global preference for future turns in all chats, including after restarting Kraiven. **Ask for approval** sends approval requests to you. **Approve for me** sends them to Codex's automatic reviewer. **Full access** expands access to files and system commands and requires confirmation when enabled.
 
 Each profile has its own local Codex folder. Kraiven links each conversation to its project and profile. Before saving an open file, the editor checks whether the version on disk has changed.
 

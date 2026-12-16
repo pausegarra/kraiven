@@ -35,6 +35,13 @@ pub struct Diff {
     unstaged: String,
 }
 
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum ReadFile {
+    Text { content: String },
+    Unsupported { message: &'static str },
+}
+
 pub fn root(directory: &Path) -> Result<PathBuf> {
     let resolved = directory.canonicalize().map_err(message)?;
     if !resolved.is_dir() || resolved != directory {
@@ -99,24 +106,37 @@ pub fn list(directory: &Path, path: &str) -> Result<Vec<Entry>> {
     Ok(entries)
 }
 
-fn read_text(path: &Path) -> Result<String> {
+fn read_text(path: &Path) -> Result<ReadFile> {
     let meta = path.metadata().map_err(message)?;
-    if !meta.is_file() || meta.len() > MAX_FILE {
-        return Err("The editor supports text files up to 2 MiB.".into());
+    if !meta.is_file() {
+        return Ok(ReadFile::Unsupported {
+            message: "The editor can only open text files.",
+        });
     }
-    let mut bytes = Vec::new();
-    fs::File::open(path)
-        .map_err(message)?
-        .take(MAX_FILE + 1)
-        .read_to_end(&mut bytes)
-        .map_err(message)?;
-    if bytes.len() as u64 > MAX_FILE || bytes.contains(&0) {
-        return Err("The editor supports text files up to 2 MiB.".into());
+    if meta.len() <= MAX_FILE {
+        let mut bytes = Vec::new();
+        fs::File::open(path)
+            .map_err(message)?
+            .take(MAX_FILE + 1)
+            .read_to_end(&mut bytes)
+            .map_err(message)?;
+        if bytes.len() as u64 <= MAX_FILE {
+            if !bytes.contains(&0) {
+                if let Ok(content) = String::from_utf8(bytes) {
+                    return Ok(ReadFile::Text { content });
+                }
+            }
+            return Ok(ReadFile::Unsupported {
+                message: "The editor can only open UTF-8 text files.",
+            });
+        }
     }
-    String::from_utf8(bytes).map_err(|_| "This file is not encoded in UTF-8.".into())
+    Ok(ReadFile::Unsupported {
+        message: "The editor supports text files up to 2 MiB.",
+    })
 }
 
-pub fn read(directory: &Path, path: &str) -> Result<String> {
+pub fn read(directory: &Path, path: &str) -> Result<ReadFile> {
     read_text(&resolve(directory, path, false)?)
 }
 
@@ -131,7 +151,7 @@ pub fn save(directory: &Path, path: &str, original: &str, content: &str) -> Resu
         .set_permissions(target.metadata().map_err(message)?.permissions())
         .map_err(message)?;
     temp.as_file().sync_all().map_err(message)?;
-    if read_text(&resolve(directory, path, false)?)? != original {
+    if !matches!(read(directory, path)?, ReadFile::Text { content } if content == original) {
         return Err(
             "The file changed on disk. Copy your edits and reopen the file before saving.".into(),
         );
@@ -185,22 +205,41 @@ pub fn changes(directory: &Path) -> Result<Changes> {
     let prefix = git(directory, &["rev-parse", "--show-prefix"])?;
     let prefix = String::from_utf8_lossy(&prefix.stdout);
     let prefix = prefix.strip_suffix('\n').unwrap_or(&prefix);
-    let files = output
-        .stdout
-        .split(|byte| *byte == 0)
-        .filter_map(|line| {
-            let [staged, unstaged, b' ', rest @ ..] = line else {
-                return None;
-            };
-            let path = std::str::from_utf8(rest).ok()?.strip_prefix(prefix)?;
-            relative(path, false).ok()?;
-            Some(Change {
-                path: path.to_owned(),
-                staged: *staged as char,
-                unstaged: *unstaged as char,
-            })
-        })
-        .collect();
+    let mut files = Vec::new();
+    for line in output.stdout.split(|byte| *byte == 0) {
+        let [staged, unstaged, b' ', rest @ ..] = line else {
+            continue;
+        };
+        let Some(path) = std::str::from_utf8(rest)
+            .ok()
+            .and_then(|path| path.strip_prefix(prefix))
+        else {
+            continue;
+        };
+        if relative(path, false).is_err() {
+            continue;
+        }
+        // Git reports an untracked nested repository as a single directory, even with -uall.
+        if (*staged, *unstaged) == (b'?', b'?') && path.ends_with('/') {
+            let nested_changes = resolve(directory, path, false)
+                .ok()
+                .filter(|nested| nested.join(".git").exists())
+                .and_then(|nested| changes(&nested).ok())
+                .filter(|nested_changes| !nested_changes.files.is_empty());
+            if let Some(nested_changes) = nested_changes {
+                files.extend(nested_changes.files.into_iter().map(|mut file| {
+                    file.path.insert_str(0, path);
+                    file
+                }));
+                continue;
+            }
+        }
+        files.push(Change {
+            path: path.to_owned(),
+            staged: *staged as char,
+            unstaged: *unstaged as char,
+        });
+    }
     Ok(Changes {
         git: true,
         branch: Some(if branch.is_empty() {
@@ -213,14 +252,31 @@ pub fn changes(directory: &Path) -> Result<Changes> {
 }
 
 pub fn diff(directory: &Path, path: &str) -> Result<Diff> {
-    relative(path, false)?;
+    let relative_path = relative(path, false)?;
+    let nested = relative_path
+        .ancestors()
+        .skip(1)
+        .take_while(|ancestor| !ancestor.as_os_str().is_empty())
+        .find_map(|ancestor| {
+            if !directory.join(ancestor).join(".git").exists() {
+                return None;
+            }
+            let repository = resolve(directory, ancestor.to_str()?, false).ok()?;
+            let git_path = relative_path.strip_prefix(ancestor).ok()?.to_str()?;
+            Some((repository, git_path))
+        });
+    let (repository, git_path) = nested
+        .as_ref()
+        .map_or((directory, path), |(repository, git_path)| {
+            (repository.as_path(), *git_path)
+        });
     let run = |staged: bool| -> Result<String> {
         let mut args = vec!["diff", "--no-color", "--no-ext-diff", "--no-textconv"];
         if staged {
             args.push("--cached");
         }
-        args.extend(["--", path]);
-        let output = git(directory, &args)?;
+        args.extend(["--", git_path]);
+        let output = git(repository, &args)?;
         if !output.status.success() {
             return Err(String::from_utf8_lossy(&output.stderr).trim().into());
         }
@@ -235,19 +291,21 @@ pub fn diff(directory: &Path, path: &str) -> Result<Diff> {
     let mut unstaged = run(false)?;
     if staged.is_empty() && unstaged.is_empty() {
         let status = git(
-            directory,
+            repository,
             &[
                 "status",
                 "--porcelain=v1",
                 "--untracked-files=all",
                 "--",
-                path,
+                git_path,
             ],
         )?;
         if status.stdout.starts_with(b"?? ") {
             unstaged = match read(directory, path) {
-                Ok(content) if content.is_empty() => format!("New empty file · {path}"),
-                Ok(content) => format!(
+                Ok(ReadFile::Text { content }) if content.is_empty() => {
+                    format!("New empty file · {path}")
+                }
+                Ok(ReadFile::Text { content }) => format!(
                     "+++ b/{path}\n{}",
                     content
                         .lines()
@@ -255,6 +313,7 @@ pub fn diff(directory: &Path, path: &str) -> Result<Diff> {
                         .collect::<Vec<_>>()
                         .join("\n"),
                 ),
+                Ok(ReadFile::Unsupported { message }) => format!("New file · {path}\n{message}"),
                 Err(error) => format!("New file · {path}\n{error}"),
             };
         }
@@ -272,11 +331,35 @@ mod tests {
         let project = folder.path().canonicalize().unwrap();
         let target = folder.path().join("notes.txt");
         fs::write(&target, "first\r\n").unwrap();
-        let original = read(&project, "notes.txt").unwrap();
-        save(&project, "notes.txt", &original, "second\r\n").unwrap();
+        save(&project, "notes.txt", "first\r\n", "second\r\n").unwrap();
         assert_eq!(fs::read_to_string(&target).unwrap(), "second\r\n");
-        assert!(save(&project, "notes.txt", &original, "stale\r\n").is_err());
+        assert!(save(&project, "notes.txt", "first\r\n", "stale\r\n").is_err());
         assert_eq!(fs::read_to_string(&target).unwrap(), "second\r\n");
+    }
+
+    #[test]
+    fn identifies_files_that_need_an_external_app() {
+        let folder = tempfile::tempdir().unwrap();
+        let project = folder.path().canonicalize().unwrap();
+        fs::File::create(project.join("installer.dmg"))
+            .unwrap()
+            .set_len(MAX_FILE + 1)
+            .unwrap();
+        fs::write(project.join("small.dmg"), b"\x00\xff").unwrap();
+        fs::write(project.join("notes.txt"), "A text file").unwrap();
+
+        assert!(matches!(
+            read(&project, "installer.dmg"),
+            Ok(ReadFile::Unsupported { .. })
+        ));
+        assert!(matches!(
+            read(&project, "small.dmg"),
+            Ok(ReadFile::Unsupported { .. })
+        ));
+        assert!(
+            matches!(read(&project, "notes.txt"), Ok(ReadFile::Text { content }) if content == "A text file")
+        );
+        assert!(read(&project, "missing.txt").is_err());
     }
 
     #[test]
@@ -328,5 +411,67 @@ mod tests {
         assert!(result.staged.contains("+value=staged"));
         assert!(result.unstaged.contains("+value=workdir"));
         assert!(diff(&project, "new.txt").unwrap().unstaged.contains("+new"));
+    }
+
+    #[test]
+    fn lists_and_diffs_files_inside_an_untracked_repository() {
+        let folder = tempfile::tempdir().unwrap();
+        let workspace = folder.path().canonicalize().unwrap();
+        let nested = workspace.join("projects/app");
+        fs::create_dir_all(nested.join("src")).unwrap();
+        for directory in [&workspace, &nested] {
+            assert!(git(directory, &["init", "-q"]).unwrap().status.success());
+        }
+        fs::write(workspace.join("AGENTS.md"), "workspace").unwrap();
+        fs::write(nested.join(".gitignore"), "ignored.txt\n").unwrap();
+        fs::write(nested.join("src/local settings.txt"), "original\n").unwrap();
+        assert!(git(&nested, &["add", "."]).unwrap().status.success());
+        assert!(git(
+            &nested,
+            &[
+                "-c",
+                "user.name=Kraiven",
+                "-c",
+                "user.email=kraiven@example.invalid",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "commit",
+                "-qm",
+                "Initial files",
+                "--no-gpg-sign",
+            ],
+        )
+        .unwrap()
+        .status
+        .success());
+        fs::write(nested.join("src/local settings.txt"), "staged\n").unwrap();
+        assert!(git(&nested, &["add", "src/local settings.txt"])
+            .unwrap()
+            .status
+            .success());
+        fs::remove_dir_all(nested.join("src")).unwrap();
+        fs::write(nested.join("new.txt"), "new\n").unwrap();
+        fs::write(nested.join("ignored.txt"), "ignored\n").unwrap();
+
+        let changes = changes(&workspace).unwrap();
+        let mut files: Vec<_> = changes
+            .files
+            .iter()
+            .map(|file| (file.path.as_str(), file.staged, file.unstaged))
+            .collect();
+        files.sort_unstable();
+        assert_eq!(
+            files,
+            [
+                ("AGENTS.md", '?', '?'),
+                ("projects/app/new.txt", '?', '?'),
+                ("projects/app/src/local settings.txt", 'M', 'D'),
+            ],
+        );
+        let local = diff(&workspace, "projects/app/src/local settings.txt").unwrap();
+        assert!(local.staged.contains("+staged"));
+        assert!(local.unstaged.contains("-staged"));
+        let new = diff(&workspace, "projects/app/new.txt").unwrap();
+        assert!(new.unstaged.contains("+++ b/projects/app/new.txt\n+new"));
     }
 }

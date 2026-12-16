@@ -20,21 +20,24 @@ import { ProjectSettings } from './ProjectSettings'
 import { ProjectGroupSettings } from './ProjectGroupSettings'
 import { PanelResizer, panelSizes, usePanelWidth } from './PanelResizer'
 import { projectModelSettings, resolveModel } from './model-preferences'
+import { effectiveProjectAccount, inheritsAccount } from './account-preferences'
 import { useChatAttachments } from './chat-images'
+import type { ChatLink, FilePosition } from './chat-links'
+import { pathInProject } from './turn-files'
 import { previousContext, rememberContext, reportedContext } from './context-window'
 import { Editor, draftContent, isDirty, makeDraft } from './Editor'
 import type { Draft } from './Editor'
 import {
   addProject, archiveProject, available, chooseFolder, codex, createProjectGroup, errorMessage, getStandaloneFolder, getWorkspace,
-  gitChanges, moveProject, onCloseTab, onCodex, removeProjectGroup, renameProjectGroup, readFile, revealProjectItem,
-  saveFile, setProjectGroupModelDefaults, updateChat,
+  gitChanges, moveProject, onCloseTab, onCodex, openFileExternally, openWebLink, removeProjectGroup, renameProjectGroup, readFile, revealProjectItem,
+  saveFile, savePermissionMode, setProjectGroupDefaultAccount, setProjectGroupModelDefaults, updateChat,
 } from './api'
 import type { Account, Changes, Chat, CodexEvent, History, Model, ModelSettings, PermissionMode, Profile, Project, ProjectGroup, Quota, Turn, Workspace, WorkspaceFolder } from './api'
 import { disconnectThread, emptyThread, failSend, hydrate, queueMessage, receive, resolveApproval, startTurn } from './thread'
 import type { Thread } from './thread'
 
 const macTitleBar = available && navigator.userAgent.includes('Macintosh')
-const initialWorkspace: Workspace = { projects: [], projectGroups: [], accounts: [], chats: [] }
+const initialWorkspace: Omit<Workspace, 'permissionMode'> = { projects: [], projectGroups: [], accounts: [], chats: [] }
 type WorkView = 'chat' | 'editor'
 type MenuScreen = { type: 'accounts' | 'usage' | 'standalone-archives' }
   | { type: 'project'; projectId: string } | { type: 'project-group'; groupId: string | null }
@@ -51,7 +54,8 @@ export default function App() {
   const [chatId, setChatId] = useState('')
   const [profileChoice, setProfileChoice] = useState('')
   const [modelChoices, setModelChoices] = useState<Record<string, ModelSettings>>({})
-  const [permissionChoices, setPermissionChoices] = useState<Record<string, PermissionMode>>({})
+  const [permissionMode, setPermissionMode] = useState<PermissionMode>('ask')
+  const [changingPermissions, setChangingPermissions] = useState(false)
   const [workView, setWorkView] = useState<WorkView>('chat')
   const [menuStack, setMenuStack] = useState<MenuEntry[]>([])
   const menuCounter = useRef(0)
@@ -84,6 +88,9 @@ export default function App() {
   const [usageRevision, setUsageRevision] = useState(0)
   const [drafts, setDrafts] = useState<Record<string, Draft>>({})
   const [editingKey, setEditingKey] = useState('')
+  const [editorPosition, setEditorPosition] = useState<FilePosition>()
+  const [fileOpenError, setFileOpenError] = useState<{ projectId: string | null; path: string; message: string }>()
+  const [openingExternalFile, setOpeningExternalFile] = useState(false)
   const [savingKey, setSavingKey] = useState('')
   const [editorError, setEditorError] = useState('')
   const [ready, setReady] = useState(!available)
@@ -118,6 +125,7 @@ export default function App() {
   const project = projects.find(entry => entry.id === scope)
   const parentGroup = workspace.projectGroups.find(group => group.id === project?.groupId)
   const settingsProject = screen?.type === 'project' ? projects.find(entry => entry.id === screen.projectId) : undefined
+  const settingsParent = workspace.projectGroups.find(group => group.id === settingsProject?.groupId)
   const groupSettingsId = screen?.type === 'project-group' ? screen.groupId : null
   const groupSettings = workspace.projectGroups.find(group => group.id === groupSettingsId)
   const folder: WorkspaceFolder | undefined = project ?? (standalone && standalonePath
@@ -128,16 +136,15 @@ export default function App() {
   const thread = threads[chatId] ?? emptyThread
   const draft = drafts[editingKey]
   const workspaceProfileId = workspace.accounts.find(entry => statuses[entry.id]?.account)?.id || workspace.accounts[0]?.id || ''
-  const defaultProfileId = project?.defaultAccount || workspaceProfileId
+  const defaultProfileId = effectiveProjectAccount(project, parentGroup) ?? workspaceProfileId
   const profileId = chat?.accountId || profileChoice || defaultProfileId
-  const catalogProfileId = screen?.type === 'project-group' ? workspaceProfileId
-    : settingsProject ? settingsProject.defaultAccount || workspaceProfileId : profileId
+  const catalogProfileId = screen?.type === 'project-group' ? groupSettings?.defaultAccount ?? workspaceProfileId
+    : settingsProject ? effectiveProjectAccount(settingsProject, settingsParent) ?? workspaceProfileId : profileId
   const catalogOnline = !!statuses[catalogProfileId]?.account
   const profile = workspace.accounts.find(entry => entry.id === profileId)
   const online = !!statuses[profileId]?.account
   const draftModelKey = `draft:${scopeKey}:${profileId}`
   const modelKey = chat?.id ?? draftModelKey
-  const permissionMode = permissionChoices[modelKey] ?? chat?.permissionMode ?? 'ask'
   const modelSettings = modelChoices[modelKey] ?? (chat ? {
     model: chat.model, effort: chat.effort ?? null, serviceTier: chat.serviceTier ?? null,
   } : projectModelSettings(project, parentGroup, modelCatalog[profileId]))
@@ -268,6 +275,7 @@ export default function App() {
     void unsubscribe.catch(report)
     getWorkspace().then(data => {
       updateWorkspace(data)
+      setPermissionMode(data.permissionMode)
       const remembered = localStorage.getItem('kraiven-project')
       const visible = data.projects.filter(item => !item.archived)
       if (currentWorkspace.current === undefined) {
@@ -443,10 +451,10 @@ export default function App() {
   function newChat() {
     leaveProjects()
     setChatId('')
+    if (project) setProfileChoice('')
     if (standalone) setStandalonePage(0)
     else setActiveChatPage(0)
     setModelChoices(old => Object.fromEntries(Object.entries(old).filter(([key]) => key !== draftModelKey)))
-    setPermissionChoices(old => Object.fromEntries(Object.entries(old).filter(([key]) => key !== draftModelKey)))
     setWorkView('chat')
     setMenuStack([])
   }
@@ -672,19 +680,22 @@ export default function App() {
   }
 
   async function choosePermissions(mode: PermissionMode) {
-    if (mode === permissionMode) return
+    if (!ready || changingPermissions || mode === permissionMode) return
+    setChangingPermissions(true)
     try {
       if (mode === 'full' && !await ask(
-        'Full access lets Codex run commands and modify files outside the project without asking. Enable it for this chat?',
+        'Full access lets Codex run commands and modify files outside the project without asking. Enable it for all chats?',
         { title: 'Enable full access?', kind: 'warning', okLabel: 'Enable Full Access', cancelLabel: 'Cancel' },
       )) return
-      setPermissionChoices(old => ({ ...old, [modelKey]: mode }))
+      await savePermissionMode(mode)
+      setPermissionMode(mode)
     } catch (value) { report(value) }
+    finally { setChangingPermissions(false) }
   }
 
   async function send() {
     const images = attachments.items
-    if (!folder || !online || (!input.trim() && !images.length) || pendingChat || thread.turnId || chat?.archived
+    if (!folder || !online || changingPermissions || (!input.trim() && !images.length) || pendingChat || thread.turnId || chat?.archived
       || (chat && !thread.loaded) || attachments.reading || (images.length > 0 && !supportsImages)) return
     const text = input.trim()
     const targetProject = folder.id
@@ -695,15 +706,9 @@ export default function App() {
       if (!active) {
         active = await codex<Chat>({
           type: 'startChat', accountId: profileId, projectId: targetProject, text, model: modelSettings.model,
-          permissionMode,
         })
         const started = active
         setModelChoices(old => ({ ...old, [started.id]: { ...modelSettings, model: started.model } }))
-        setPermissionChoices(old => {
-          const next = { ...old, [started.id]: permissionMode }
-          delete next[modelKey]
-          return next
-        })
         updateWorkspace(old => ({ ...old, chats: [...old.chats, started] }))
         setThreads(old => ({ ...old, [started.id]: { ...emptyThread, loaded: true } }))
         if (currentWorkspace.current === targetProject) {
@@ -718,7 +723,7 @@ export default function App() {
       setThreads(old => ({ ...old, [id]: queueMessage(old[id] ?? emptyThread, clientId, text,
         images.map(image => ({ type: 'image', url: image.url, name: image.name }))) }))
       const response = await codex<{ turn: Turn; chat?: Chat }>({
-        type: 'send', chatId: id, text, clientId, permissionMode, images: images.map(image => image.url),
+        type: 'send', chatId: id, text, clientId, images: images.map(image => image.url),
         settings: modelChoices[modelKey] ?? (!chat && (modelSettings.model || modelSettings.effort) ? modelSettings : undefined),
       })
       setThreads(old => {
@@ -731,15 +736,10 @@ export default function App() {
         updateWorkspace(old => ({
           ...old,
           chats: old.chats.map(item => item.id === id
-            ? { ...item, model: saved.model, effort: saved.effort, serviceTier: saved.serviceTier, permissionMode: saved.permissionMode }
+            ? { ...item, model: saved.model, effort: saved.effort, serviceTier: saved.serviceTier }
             : item),
         }))
         setModelChoices(old => {
-          const next = { ...old }
-          delete next[id]
-          return next
-        })
-        setPermissionChoices(old => {
           const next = { ...old }
           delete next[id]
           return next
@@ -765,25 +765,59 @@ export default function App() {
     } catch (value) { report(value) }
   }
 
-  const openFile = useCallback(async (path: string, reload = false) => {
+  const openFile = useCallback(async (path: string, position?: FilePosition, reload = false) => {
     if (folderId === undefined) return
     const id = folderId
     const key = `${scopeKey}:${path}`
+    setFileOpenError(undefined)
     setEditorError('')
     try {
       if (reload && drafts[key] && isDirty(drafts[key]) && !await ask('Discard your edits and reload the file?', {
         title: 'Unsaved changes', kind: 'warning', okLabel: 'Discard and Reload', cancelLabel: 'Cancel',
       })) return
       if (reload || !drafts[key]) {
-        const body = await readFile(id, path)
-        setDrafts(old => ({ ...old, [key]: makeDraft(path, body) }))
+        const file = await readFile(id, path)
+        if (file.type === 'unsupported') {
+          if (currentWorkspace.current === id) setFileOpenError({ projectId: id, path, message: file.message })
+          return
+        }
+        setDrafts(old => ({ ...old, [key]: makeDraft(path, file.content) }))
       }
       if (currentWorkspace.current === id) {
+        setEditorPosition(position && { ...position })
         setEditingKey(key)
         setWorkView('editor')
       }
     } catch (value) { report(value) }
   }, [drafts, folderId, report, scopeKey])
+
+  const openLink = useCallback((link: ChatLink) => {
+    if (link.type === 'web') {
+      void openWebLink(link.url).catch(report)
+      return
+    }
+    if (folderId === undefined) return
+    const path = link.path.replace(/^(?:\.\/)+/, '')
+    const workspacePath = pathInProject(path, folder?.path)
+    if (workspacePath) {
+      void openFile(workspacePath, link.position)
+    } else if (path.startsWith('/')) {
+      setFileOpenError({ projectId: folderId, path, message: 'This file is outside the current workspace.' })
+    } else {
+      report('This link does not point to a file in the current workspace.')
+    }
+  }, [folderId, folder?.path, openFile, report])
+
+  async function openWithDefaultApp() {
+    if (!fileOpenError || openingExternalFile) return
+    const { projectId, path } = fileOpenError
+    setOpeningExternalFile(true)
+    try {
+      await openFileExternally(projectId, path)
+      setFileOpenError(current => current === fileOpenError ? undefined : current)
+    } catch (value) { report(value) }
+    finally { setOpeningExternalFile(false) }
+  }
 
   async function closeFile() {
     if (!draft || closingFile.current || savingKey === editingKey) return
@@ -859,11 +893,23 @@ export default function App() {
         const group = workspace.projectGroups.find(item => item.id === screen.groupId)
         const groupId = screen.groupId
         if (groupId && !group) return null
+        const accountId = group?.defaultAccount ?? workspaceProfileId
         return <ProjectGroupSettings key={groupId ?? 'new'}
-          group={group} catalog={modelCatalog[workspaceProfileId]} online={!!statuses[workspaceProfileId]?.account}
+          group={group} accounts={workspace.accounts} catalog={modelCatalog[accountId]} online={!!statuses[accountId]?.account}
           onSaveName={name => saveGroupName(key, groupId, name)} onError={report}
           onAddProject={() => { if (groupId) void pickProject(groupId) }}
           onRemove={async () => { if (group) await removeGroup(group) }}
+          onSaveAccount={async accountId => {
+            if (!groupId) return
+            const saved = await setProjectGroupDefaultAccount(groupId, accountId)
+            updateWorkspace(old => ({
+              ...old,
+              projectGroups: old.projectGroups.map(group => group.id === saved.id
+                ? { ...group, defaultAccount: saved.defaultAccount } : group),
+            }))
+            const currentProject = projects.find(project => project.id === currentWorkspace.current)
+            if (currentProject?.groupId === saved.id && inheritsAccount(currentProject)) setProfileChoice('')
+          }}
           onSaveDefaults={async defaults => {
             if (!groupId) return
             const saved = await setProjectGroupModelDefaults(groupId, defaults)
@@ -877,7 +923,8 @@ export default function App() {
       case 'project': {
         const item = projects.find(project => project.id === screen.projectId)
         if (!item) return null
-        const accountId = item.defaultAccount || workspaceProfileId
+        const parent = workspace.projectGroups.find(group => group.id === item.groupId)
+        const accountId = effectiveProjectAccount(item, parent) ?? workspaceProfileId
         return <ProjectSettings project={item} groups={workspace.projectGroups} accounts={workspace.accounts}
           catalog={modelCatalog[accountId]} online={!!statuses[accountId]?.account}
           archivedChats={archivedChats(item.id)} busy={projectBusy(item)} onError={report}
@@ -1036,6 +1083,13 @@ export default function App() {
 
     <main ref={content} tabIndex={-1} inert={overlay}>
       {!!error && <div className="global-error" role="alert"><span>{error}</span><button className="icon-btn" aria-label="Dismiss notice" onClick={() => setError('')}><X size={15}/></button></div>}
+      {fileOpenError && fileOpenError.projectId === folderId && <div className="global-error">
+        <span role="alert">{fileOpenError.message} <span className="file-open-path">{fileOpenError.path}</span></span>
+        <div className="file-open-actions">
+          <button type="button" className="secondary-button" disabled={openingExternalFile} onClick={() => void openWithDefaultApp()}>Open with default app</button>
+          <button type="button" className="icon-btn" aria-label="Dismiss file notice" onClick={() => setFileOpenError(undefined)}><X size={15}/></button>
+        </div>
+      </div>}
       {menuStack.map(entry => <Activity key={entry.key} mode={entry === activeMenu ? 'visible' : 'hidden'}>
         {renderMenu(entry)}
       </Activity>)}
@@ -1051,13 +1105,13 @@ export default function App() {
               onClick={() => void closeFile()}><X size={14}/></button>
           </div>
         </div>}
-        {workView === 'editor' && draft ? <Editor key={editingKey} draft={draft} saving={savingKey === editingKey} error={editorError}
+        {workView === 'editor' && draft ? <Editor key={editingKey} draft={draft} position={editorPosition} saving={savingKey === editingKey} error={editorError}
           onChange={value => setDrafts(old => ({ ...old, [editingKey]: { ...old[editingKey], value } }))}
-          onSave={() => void writeFile()} onReload={() => void openFile(draft.path, true)}/>
+          onSave={() => void writeFile()} onReload={() => void openFile(draft.path, undefined, true)}/>
         : <Conversation folder={folder} standalone={standalone} chat={chat} thread={thread} profiles={workspace.accounts} profileId={profileId} online={online}
           models={modelCatalog[profileId] ?? []} modelSettings={modelSettings} permissionMode={permissionMode}
           setPermissionMode={mode => void choosePermissions(mode)} showArchives={() => { if (standalone) openStandaloneArchives(); else if (project) openProjectSettings(project) }}
-          input={input} pending={!!pendingChat} attachments={attachments.items} readingAttachments={attachments.reading}
+          input={input} pending={!ready || !!pendingChat || changingPermissions} attachments={attachments.items} readingAttachments={attachments.reading}
           addAttachments={files => void attachments.add(files)} removeAttachment={attachments.remove}
           supportsImages={supportsImages} contextUsage={thread.contextUsage ?? savedContext}
           historyLoading={!!chatId && !thread.loaded && !historyErrors[chatId]} historyError={historyErrors[chatId] ?? ''}
@@ -1066,7 +1120,7 @@ export default function App() {
           setInput={text => setInputs(old => ({ ...old, [inputKey]: text }))} send={() => void send()}
           stop={() => { if (chatId && thread.turnId) void codex({ type: 'interrupt', chatId, turnId: thread.turnId }).catch(report) }}
           addProject={() => void pickProject()} newStandaloneChat={newStandaloneChat} openAccounts={openAccounts} respond={respond}
-          openFile={openFile}/>}
+          openFile={openFile} openLink={openLink}/>}
       </Activity>
     </main>
 

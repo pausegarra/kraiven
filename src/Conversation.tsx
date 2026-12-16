@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ArrowUp, CircleAlert, FolderPlus, Paperclip, Square, X } from 'lucide-react'
 import type { Chat, CodexEvent, Model, ModelSettings, PermissionMode, Profile, WorkspaceFolder } from './api'
+import type { ChatLink } from './chat-links'
 import { Mark } from './BrandMark'
 import { ChatTurn, UserMessage } from './ChatTurn'
 import { ImagePreview } from './ChatImage'
@@ -57,7 +58,7 @@ function Approval({ event, respond }: { event: CodexEvent; respond: (event: Code
 
 export function Conversation({ folder, standalone, chat, thread, profiles, profileId, online, models, modelSettings, permissionMode, input, pending, historyLoading, historyError, retryHistory,
   attachments, readingAttachments, addAttachments, removeAttachment, supportsImages, contextUsage,
-  setProfile, setModel, setPermissionMode, setInput, send, stop, addProject, newStandaloneChat, openAccounts, showArchives, respond, openFile }: {
+  setProfile, setModel, setPermissionMode, setInput, send, stop, addProject, newStandaloneChat, openAccounts, showArchives, respond, openFile, openLink }: {
   folder?: WorkspaceFolder
   standalone: boolean
   chat?: Chat
@@ -90,6 +91,7 @@ export function Conversation({ folder, standalone, chat, thread, profiles, profi
   openAccounts: () => void
   showArchives: () => void
   openFile: (path: string) => void
+  openLink: (link: ChatLink) => void
   respond: (event: CodexEvent, accepted: boolean, answers?: Answers) => Promise<void>
 }) {
   const timeline = useRef<HTMLDivElement>(null)
@@ -144,7 +146,7 @@ export function Conversation({ folder, standalone, chat, thread, profiles, profi
           {thread.turns.map(turn => {
             const approvals = thread.approvals.filter(event =>
               (event.params?.turnId ?? thread.turnId) === turn.id)
-            return <ChatTurn key={turn.id} turn={turn} root={folder?.path} openFile={openFile} chatId={chat?.id}
+            return <ChatTurn key={turn.id} turn={turn} root={folder?.path} openFile={openFile} openLink={openLink} chatId={chat?.id}
               approvals={approvals.length ? approvals.map(event =>
                 <Approval key={String(event.requestId)} event={event} respond={respond}/>) : undefined}/>
           })}
@@ -236,7 +238,7 @@ export function Conversation({ folder, standalone, chat, thread, profiles, profi
         </div>
       </form>
       <div className="composer-note">
-        {!online && profileId ? <button className="text-button" onClick={openAccounts}>Manage account</button> : <span>{permissionMode === 'full' ? 'Full access for this chat' : standalone ? 'Codex works in Kraiven’s standalone folder.' : 'Codex works in the project folder.'}</span>}
+        {!online && profileId ? <button className="text-button" onClick={openAccounts}>Manage account</button> : <span>{permissionMode === 'full' ? 'Full access enabled for all chats' : standalone ? 'Codex works in Kraiven’s standalone folder.' : 'Codex works in the project folder.'}</span>}
         <span><kbd>Shift + Enter</kbd> for a new line</span>
       </div>
       </>}

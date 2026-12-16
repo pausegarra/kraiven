@@ -3,6 +3,8 @@ import type { ReactNode } from 'react'
 import { renameProject, setDefaultAccount, setProjectModelDefaults } from './api'
 import type { Chat, Model, Profile, Project, ProjectGroup } from './api'
 import { ArchivedChats } from './ArchivedChats'
+import { inheritsAccount } from './account-preferences'
+import { DefaultAccountPicker } from './DefaultAccountPicker'
 import { ProjectModelDefaults } from './ProjectModelDefaults'
 import { Select } from './Select'
 
@@ -40,16 +42,11 @@ export function ProjectSettings({ project, groups, accounts, catalog, online, ar
       <div><input id={`${id}-name`} value={name} maxLength={100} onChange={event => setName(event.target.value)}/>
         <button type="submit" className="secondary-button" disabled={!name.trim() || name.trim() === project.name}>Save name</button></div>
     </form>
-    <label htmlFor={`${id}-account`}>Default account</label>
-    <Select id={`${id}-account`} value={project.defaultAccount ?? ''} onChange={async event => {
-      const defaultAccount = event.target.value || null
-      try {
-        await setDefaultAccount(project.id, defaultAccount)
-        onSaved({ defaultAccount })
-      } catch (value) { onError(value) }
-    }}>
-      <option value="">Choose when starting a chat</option>{accounts.map(entry => <option key={entry.id} value={entry.id}>{entry.label}</option>)}
-    </Select>
+    <DefaultAccountPicker accounts={accounts} accountId={project.defaultAccount} parent={!!parent}
+      inheriting={inheritsAccount(project)} onError={onError} onSave={async (accountId, inheritAccount) => {
+        const saved = await setDefaultAccount(project.id, accountId, inheritAccount)
+        onSaved({ defaultAccount: saved.defaultAccount, inheritAccount: saved.inheritAccount })
+      }}/>
     {!!groups.length && <>
       <label htmlFor={`${id}-folder`}>Project folder</label>
       <Select id={`${id}-folder`} value={parent?.id ?? ''} disabled={moving} onChange={async event => {

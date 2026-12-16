@@ -51,8 +51,6 @@ pub enum Action {
         project_id: Option<String>,
         text: String,
         model: Option<String>,
-        #[serde(default)]
-        permission_mode: PermissionMode,
     },
     ReadChat {
         chat_id: String,
@@ -64,7 +62,6 @@ pub enum Action {
         images: Vec<String>,
         client_id: String,
         settings: Option<ModelSettings>,
-        permission_mode: Option<PermissionMode>,
     },
     Interrupt {
         chat_id: String,
@@ -808,6 +805,11 @@ impl Codex {
                             project.default_account = None;
                         }
                     }
+                    for group in &mut data.project_groups {
+                        if group.default_account.as_deref() == Some(&account_id) {
+                            group.default_account = None;
+                        }
+                    }
                     Ok(Value::Null)
                 })
             }
@@ -828,15 +830,15 @@ impl Codex {
                 project_id,
                 text,
                 model,
-                permission_mode,
             } => {
                 let cwd = files::root(&store.workspace_dir(project_id.as_deref())?)?;
                 let session = self.authenticated(app, store, &account_id)?;
+                let mode = store.permission_mode();
                 let response = session.wire.request(
                     "thread/start",
                     json!({
-                        "cwd": cwd, "model": model, "approvalPolicy": permission_mode.approval_policy(),
-                        "approvalsReviewer": permission_mode.reviewer(), "sandbox": permission_mode.sandbox()
+                        "cwd": cwd, "model": model, "approvalPolicy": mode.approval_policy(),
+                        "approvalsReviewer": mode.reviewer(), "sandbox": mode.sandbox()
                     }),
                 )?;
                 let id = response["thread"]["id"]
@@ -862,7 +864,6 @@ impl Codex {
                     account_id,
                     title,
                     archived: false,
-                    permission_mode,
                     settings: ModelSettings {
                         model,
                         ..ModelSettings::default()
@@ -894,7 +895,6 @@ impl Codex {
                 images,
                 client_id,
                 settings,
-                permission_mode,
             } => {
                 let input = chat_images::turn_input(text, images)?;
                 let mut chat = store.chat(&chat_id)?;
@@ -902,7 +902,6 @@ impl Codex {
                     return Err("Restore this chat before sending a message.".into());
                 }
                 let cwd = files::root(&store.workspace_dir(chat.project_id.as_deref())?)?;
-                let mode = permission_mode.unwrap_or(chat.permission_mode);
                 let session = self.session(app, store, &chat.account_id)?;
                 let _gate = session.turn_start.lock().unwrap();
                 if self.account(store, &chat.account_id, &session)?.is_null() {
@@ -911,6 +910,7 @@ impl Codex {
                 if session.wire.active.lock().unwrap().contains_key(&chat_id) {
                     return Err("A task is already running in this chat.".into());
                 }
+                let mode = store.permission_mode();
                 if !session.loaded.lock().unwrap().contains(&chat_id) {
                     session.wire.request("thread/resume", json!({
                         "threadId": chat_id, "cwd": cwd, "excludeTurns": true,
@@ -923,7 +923,7 @@ impl Codex {
                 if next.model.is_none() {
                     next.model = chat.settings.model.clone();
                 }
-                if next != chat.settings || mode != chat.permission_mode {
+                if next != chat.settings {
                     store.update(|data| {
                         let saved = data
                             .chats
@@ -931,7 +931,6 @@ impl Codex {
                             .find(|saved| saved.id == chat_id)
                             .ok_or("Chat not found.")?;
                         saved.settings = next.clone();
-                        saved.permission_mode = mode;
                         Ok(())
                     })?;
                     chat.settings = next;

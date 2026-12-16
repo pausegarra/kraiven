@@ -10,7 +10,7 @@ export type ChangedFile = {
   deleted: boolean
 }
 
-function pathInProject(path: string, root?: string) {
+export function pathInProject(path: string, root?: string) {
   const prefix = root && (root.endsWith('/') ? root : root + '/')
   const relative = prefix && path.startsWith(prefix) ? path.slice(prefix.length) : path
   const parts = relative.split('/')
