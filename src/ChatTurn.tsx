@@ -247,6 +247,8 @@ export const ChatTurn = memo(function ChatTurn({ turn, root, approvals, openFile
   return <article className="chat-turn" aria-label="Chat turn">
     {users.map(item => <UserMessage key={item.id} item={item} chatId={chatId}/>)}
     <TurnTime turn={turn}/>
+    {turn.items.some(item => item.type === 'contextCompaction') && !running && turn.status === 'completed'
+      && <p className="turn-time"><Check size={14} aria-hidden="true"/> Context compacted</p>}
     {!!turn.plan.length && <details className="turn-plan">
       <summary><ChevronRight className="details-chevron" size={14}/><ListChecks size={15}/>
         <span>Plan</span><small>{turn.plan.filter(step => step.status === 'completed').length} of {turn.plan.length} complete</small>

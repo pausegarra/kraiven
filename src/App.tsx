@@ -8,6 +8,7 @@ import type { MenuItem } from './ContextMenu'
 import { Accounts } from './Accounts'
 import type { ProfileOperation, ProfileStatus } from './Accounts'
 import { Conversation } from './Conversation'
+import { mentionedSkills, slashCommand } from './ComposerSuggestions'
 import { ArchivedChats } from './ArchivedChats'
 import { ChatPagination, chatsPerPage, paginateChats } from './ChatPagination'
 import { ChatActivityIcon } from './ChatActivityIcon'
@@ -32,7 +33,7 @@ import {
   gitChanges, moveProject, onCloseTab, onCodex, openFileExternally, openWebLink, removeProjectGroup, renameProjectGroup, readFile, revealProjectItem,
   saveFile, savePermissionMode, setProjectGroupDefaultAccount, setProjectGroupModelDefaults, updateChat,
 } from './api'
-import type { Account, Changes, Chat, CodexEvent, History, Model, ModelSettings, PermissionMode, Profile, Project, ProjectGroup, Quota, Turn, Workspace, WorkspaceFolder } from './api'
+import type { Account, Changes, Chat, CodexEvent, History, Model, ModelSettings, PermissionMode, Profile, Project, ProjectGroup, Quota, Skill, Turn, Workspace, WorkspaceFolder } from './api'
 import { disconnectThread, emptyThread, failSend, hydrate, queueMessage, receive, resolveApproval, startTurn } from './thread'
 import type { Thread } from './thread'
 
@@ -69,6 +70,8 @@ export default function App() {
   const [pendingProfile, setPendingProfile] = useState<string | null>(null)
   const [pendingChat, setPendingChat] = useState<string | null>(null)
   const [inputs, setInputs] = useState<Record<string, string>>({})
+  const [skillChoices, setSkillChoices] = useState<Record<string, Record<string, string>>>({})
+  const [collaborationModes, setCollaborationModes] = useState<Record<string, 'plan' | 'default'>>({})
   const [historyRetry, setHistoryRetry] = useState(0)
   const [historyErrors, setHistoryErrors] = useState<Record<string, string>>({})
   const [error, setError] = useState('')
@@ -150,6 +153,8 @@ export default function App() {
   } : projectModelSettings(project, parentGroup, modelCatalog[profileId]))
   const inputKey = chatId || `new-${scopeKey}`
   const input = inputs[inputKey] ?? ''
+  const skillKey = JSON.stringify([inputKey, profileId])
+  const collaborationMode = collaborationModes[inputKey]
   const activeProfile = profile ? statuses[profile.id]?.account : null
 
   currentWorkspace.current = scope
@@ -568,7 +573,8 @@ export default function App() {
           setPage(Math.floor(index / chatsPerPage))
         }
       }
-    } catch (value) { report(value) }
+      return true
+    } catch (value) { report(value); return false }
   }
 
   function projectMenu(item: Project): MenuItem[] {
@@ -693,38 +699,138 @@ export default function App() {
     finally { setChangingPermissions(false) }
   }
 
-  async function send() {
+  function changeInput(text: string, skill?: Skill) {
+    setInputs(old => ({ ...old, [inputKey]: text }))
+    const names = new Set(mentionedSkills(text))
+    setSkillChoices(old => {
+      const current = old[skillKey]
+      if (!current && !skill) return old
+      const next = Object.fromEntries(Object.entries(current ?? {}).filter(([name]) => names.has(name)))
+      if (skill) next[skill.name] = skill.path
+      return { ...old, [skillKey]: next }
+    })
+  }
+
+  async function startChat(targetProject: string | null, title: string) {
+    const started = await codex<Chat>({
+      type: 'startChat', accountId: profileId, projectId: targetProject, text: title, model: modelSettings.model,
+    })
+    setModelChoices(old => ({ ...old, [started.id]: { ...modelSettings, model: started.model } }))
+    updateWorkspace(old => ({ ...old, chats: [...old.chats, started] }))
+    setThreads(old => ({ ...old, [started.id]: { ...emptyThread, loaded: true } }))
+    if (collaborationMode) {
+      setCollaborationModes(old => {
+        const next = { ...old, [started.id]: collaborationMode }
+        delete next[inputKey]
+        return next
+      })
+    }
+    if (currentWorkspace.current === targetProject) {
+      if (targetProject === null) setStandalonePage(0)
+      else setActiveChatPage(0)
+      setChatId(started.id)
+    }
+    return started
+  }
+
+  async function runSlashCommand(command: NonNullable<ReturnType<typeof slashCommand>>) {
+    if (!folder || pendingChat || changingPermissions || thread.turnId || chat?.archived) return
+    if (attachments.items.length || attachments.reading) {
+      report('Remove the attached images before running a slash command.')
+      return
+    }
+    const { name, argument } = command
+    if (argument && name !== 'review' && name !== 'rename') {
+      report(`/${name} takes no arguments.`)
+      return
+    }
+    if (name === 'model' || name === 'skills') {
+      report(online ? 'The model catalog is unavailable. Try again once it has loaded.'
+        : 'Connect a Codex account to use this command.')
+      return
+    }
+    if (name === 'new') {
+      changeInput('')
+      setCollaborationModes(old => {
+        const next = { ...old }
+        delete next[`new-${scopeKey}`]
+        return next
+      })
+      newChat()
+      return
+    }
+    if (name === 'rename') {
+      if (!chat || !argument) { report('Use /rename followed by a new name in an existing chat.'); return }
+      if (await saveChat(chat, { title: argument })) changeInput('')
+      return
+    }
+    if (!online) { report('Connect a Codex account to use this command.'); return }
+    if (name === 'plan') {
+      setCollaborationModes(old => ({ ...old, [inputKey]: old[inputKey] === 'plan' ? 'default' : 'plan' }))
+      changeInput('')
+      return
+    }
+    if (!chat && name !== 'review') { report(`/${name} requires an existing chat.`); return }
+    if (chat && !thread.loaded) { report('Load the chat before running commands.'); return }
+
+    setPendingChat(inputKey)
+    let active = chat
+    try {
+      active ??= await startChat(folder.id, 'Code review')
+      const id = active.id
+      const result = await codex<{ chat?: Chat; turn?: Turn }>({
+        type: 'threadCommand', chatId: id, command: name, argument, settings: modelSettings,
+      })
+      setInputs(old => old[inputKey] === input ? { ...old, [inputKey]: '' } : old)
+      if (result.turn) {
+        const turn = result.turn
+        setThreads(old => ({ ...old, [id]: startTurn(old[id] ?? emptyThread, turn, Date.now()) }))
+      }
+      if (result.chat) {
+        const fork = result.chat
+        updateWorkspace(old => ({ ...old, chats: [...old.chats, fork] }))
+        if (currentWorkspace.current === fork.projectId) {
+          if (fork.projectId === null) setStandalonePage(0)
+          else setActiveChatPage(0)
+          openChat(fork)
+        }
+      }
+    } catch (value) {
+      if (active && !chat) {
+        const id = active.id
+        setInputs(old => ({ ...old, [inputKey]: '', [id]: old[id] || (argument ? `/review ${argument}` : '/review') }))
+      }
+      report(value)
+    } finally { setPendingChat(null) }
+  }
+
+  async function send(value: string) {
+    const command = slashCommand(value)
+    if (command) { await runSlashCommand(command); return }
     const images = attachments.items
-    if (!folder || !online || changingPermissions || (!input.trim() && !images.length) || pendingChat || thread.turnId || chat?.archived
+    const text = value.trim()
+    if (!folder || !online || changingPermissions || (!text && !images.length) || pendingChat || thread.turnId || chat?.archived
       || (chat && !thread.loaded) || attachments.reading || (images.length > 0 && !supportsImages)) return
-    const text = input.trim()
+    const skills = mentionedSkills(text).map(name => ({ name, path: skillChoices[skillKey]?.[name] }))
     const targetProject = folder.id
     setPendingChat(inputKey)
     let active = chat
     const clientId = crypto.randomUUID()
     try {
-      if (!active) {
-        active = await codex<Chat>({
-          type: 'startChat', accountId: profileId, projectId: targetProject, text, model: modelSettings.model,
-        })
-        const started = active
-        setModelChoices(old => ({ ...old, [started.id]: { ...modelSettings, model: started.model } }))
-        updateWorkspace(old => ({ ...old, chats: [...old.chats, started] }))
-        setThreads(old => ({ ...old, [started.id]: { ...emptyThread, loaded: true } }))
-        if (currentWorkspace.current === targetProject) {
-          if (targetProject === null) setStandalonePage(0)
-          else setActiveChatPage(0)
-          setChatId(started.id)
-        }
-      }
+      active ??= await startChat(targetProject, text)
       const id = active.id
       setInputs(old => ({ ...old, [inputKey]: '', [id]: '' }))
       attachments.clear(inputKey)
       setThreads(old => ({ ...old, [id]: queueMessage(old[id] ?? emptyThread, clientId, text,
         images.map(image => ({ type: 'image', url: image.url, name: image.name }))) }))
       const response = await codex<{ turn: Turn; chat?: Chat }>({
-        type: 'send', chatId: id, text, clientId, images: images.map(image => image.url),
+        type: 'send', chatId: id, text, clientId, images: images.map(image => image.url), skills, collaborationMode,
         settings: modelChoices[modelKey] ?? (!chat && (modelSettings.model || modelSettings.effort) ? modelSettings : undefined),
+      })
+      setSkillChoices(old => {
+        const next = { ...old }
+        delete next[skillKey]
+        return next
       })
       setThreads(old => {
         const state = old[id] ?? emptyThread
@@ -749,6 +855,9 @@ export default function App() {
       if (active) {
         const id = active.id
         setInputs(old => ({ ...old, [id]: old[id] || text }))
+        if (!chat && skillChoices[skillKey]) {
+          setSkillChoices(old => ({ ...old, [JSON.stringify([id, profileId])]: old[skillKey] }))
+        }
         attachments.restore(id, images)
         setThreads(old => ({ ...old, [id]: failSend(old[id] ?? emptyThread, clientId, errorMessage(value)) }))
       } else report(value)
@@ -1117,7 +1226,7 @@ export default function App() {
           historyLoading={!!chatId && !thread.loaded && !historyErrors[chatId]} historyError={historyErrors[chatId] ?? ''}
           retryHistory={() => { setHistoryErrors(old => ({ ...old, [chatId]: '' })); setHistoryRetry(count => count + 1) }}
           setProfile={setProfileChoice} setModel={settings => setModelChoices(old => ({ ...old, [modelKey]: settings }))}
-          setInput={text => setInputs(old => ({ ...old, [inputKey]: text }))} send={() => void send()}
+          setInput={changeInput} send={text => void send(text)} planMode={collaborationMode === 'plan'}
           stop={() => { if (chatId && thread.turnId) void codex({ type: 'interrupt', chatId, turnId: thread.turnId }).catch(report) }}
           addProject={() => void pickProject()} newStandaloneChat={newStandaloneChat} openAccounts={openAccounts} respond={respond}
           openFile={openFile} openLink={openLink}/>}

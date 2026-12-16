@@ -11,6 +11,9 @@ export type ProjectGroup = ModelDefaults & { id: string; name: string; defaultAc
 export type WorkspaceFolder = { id: string | null; name: string; path: string }
 export type Profile = { id: string; label: string; email: string | null; workspace: string | null }
 export type ModelSettings = { model: string | null; effort: string | null; serviceTier: string | null }
+export type Skill = { name: string; path: string; description: string; shortDescription?: string; scope: string }
+export type SkillMention = { name: string; path?: string }
+export type ThreadCommand = 'compact' | 'review' | 'fork'
 export type PermissionMode = 'ask' | 'auto' | 'full'
 export type Chat = { id: string; projectId: string | null; accountId: string; title: string; archived?: boolean } & ModelSettings
 export type Workspace = { projects: Project[]; projectGroups: ProjectGroup[]; accounts: Profile[]; chats: Chat[]; permissionMode: PermissionMode }
@@ -121,7 +124,10 @@ type ProfileAction = { accountId: string; type: 'login' | 'cancelLogin' | 'logou
 type ChatAction =
   | { type: 'startChat'; accountId: string; projectId: string | null; text: string; model: string | null }
   | { type: 'readChat'; chatId: string }
-  | { type: 'send'; chatId: string; text: string; clientId: string; images?: string[]; settings?: ModelSettings }
+  | { type: 'skills'; accountId: string; projectId: string | null }
+  | { type: 'threadCommand'; chatId: string; command: ThreadCommand; argument: string; settings: ModelSettings }
+  | { type: 'send'; chatId: string; text: string; clientId: string; images?: string[]; skills?: SkillMention[];
+      settings?: ModelSettings; collaborationMode?: 'plan' | 'default' }
   | { type: 'interrupt'; chatId: string; turnId: string }
   | { type: 'approve'; accountId: string; requestId: RequestId; accepted: boolean; answers?: Record<string, { answers: string[] }> }
 

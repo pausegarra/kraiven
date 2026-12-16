@@ -193,8 +193,26 @@ main { grid-area: main; position: relative; background: var(--canvas) }
 .send-button.stop svg { fill: currentColor }
 
 .composer-wrap { width: min(100%, 806px); align-self: center; flex: 0 0 auto; padding: 0 24px 16px }
-.composer { border: 1px solid var(--line-input); border-radius: 12px; background: #1c2825; padding: 10px }
+.composer { position: relative; border: 1px solid var(--line-input); border-radius: 12px; background: #1c2825; padding: 10px }
 .composer:focus-within { border-color: #719585 }
+.composer-suggestions {
+  position: absolute;
+  z-index: 4;
+  inset: auto -1px calc(100% + 6px);
+  overflow: hidden;
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  box-shadow: 0 8px 26px #0006;
+}
+.composer-suggestions ul { max-height: min(250px, 30vh); overflow: auto; margin: 0; padding: 4px; list-style: none }
+.composer-suggestions ul:empty { display: none }
+.composer-suggestions li { display: grid; gap: 2px; padding: 7px 9px; border-radius: 6px; cursor: pointer }
+.composer-suggestions li[aria-selected="true"] { background: var(--selected) }
+.composer-suggestions code { color: var(--accent) }
+.composer-suggestions span, .composer-suggestions small { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--muted) }
+.composer-suggestions p { padding: 10px 12px; color: var(--muted) }
+.composer-plan-mode { color: var(--accent); margin-right: 5px }
 .composer textarea {
   display: block;
   width: 100%;
