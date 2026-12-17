@@ -1185,6 +1185,8 @@ export default function App() {
                 <FolderTree size={16}/><span>{group.name}</span>
                 {activity && <ChatActivityIcon activity={activity}/>}
               </button>
+              <button type="button" className="icon-btn" title="Add project"
+                aria-label={`Add project to ${group.name}`} onClick={() => void pickProject(group.id)}><Plus size={15}/></button>
               <button type="button" className="icon-btn project-folder-settings" title="Folder settings"
                 aria-label={`Folder settings for ${group.name}`} aria-current={view === 'project-group' && selected ? 'page' : undefined}
                 onClick={() => openGroupSettings(group.id)}><SlidersHorizontal size={15}/></button>
