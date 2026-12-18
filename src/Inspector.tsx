@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
-import { ChevronDown, ChevronRight, Copy, FileCode2, FileText, Folder, FolderOpen, GitCompare, PanelRightClose, RefreshCw, Trash2 } from 'lucide-react'
-import { errorMessage, gitDiff, listFiles } from './api'
+import { ChevronDown, ChevronRight, Copy, FileCode2, FilePlus, FileText, Folder, FolderOpen, GitCompare, PanelRightClose, RefreshCw, Trash2, X } from 'lucide-react'
+import { createFile, errorMessage, gitDiff, listFiles } from './api'
 import type { BindMenu, MenuItem } from './ContextMenu'
 import type { Change, Changes, Diff, Entry, WorkspaceFolder } from './api'
+import type { FilePosition } from './chat-links'
 
 export function DiffView({ content }: { content: string }) {
   return <pre className="diff-code" tabIndex={0} aria-label="Diff content">
@@ -23,7 +24,7 @@ export function Inspector({ folder, changes, gitError, tab, setTab, revision, op
   tab: 'files' | 'changes'
   setTab: (tab: 'files' | 'changes') => void
   revision: number
-  openFile: (path: string) => void
+  openFile: (path: string, position?: FilePosition) => void
   onClose: () => void
   refresh: () => void
   activePath?: string
@@ -41,6 +42,10 @@ export function Inspector({ folder, changes, gitError, tab, setTab, revision, op
   const [treeError, setTreeError] = useState('')
   const [patch, setPatch] = useState<Diff | null>(null)
   const [patchError, setPatchError] = useState('')
+  const [newFile, setNewFile] = useState<{ folder: string; name: string; error: string } | null>(null)
+  const [creating, setCreating] = useState(false)
+  const newFileButton = useRef<HTMLButtonElement>(null)
+  const fileNameInput = useRef<HTMLInputElement>(null)
   const selectedPath = selected?.path
   const projectId = folder?.id
 
@@ -77,6 +82,32 @@ export function Inspector({ folder, changes, gitError, tab, setTab, revision, op
     })
   }
 
+  function startFile(folder: string) {
+    setNewFile({ folder, name: '', error: '' })
+    fileNameInput.current?.focus()
+  }
+
+  function cancelFile() {
+    setNewFile(null)
+    newFileButton.current?.focus()
+  }
+
+  async function submitFile() {
+    if (projectId === undefined || !newFile?.name.trim() || creating) return
+    setCreating(true)
+    setNewFile({ ...newFile, error: '' })
+    try {
+      const path = await createFile(projectId, newFile.folder, newFile.name)
+      setExpanded(current => new Set([...current, newFile.folder]))
+      setNewFile(null)
+      refresh()
+      openFile(path, { line: 1, column: 1 })
+    } catch (value) {
+      setNewFile({ ...newFile, error: errorMessage(value) })
+      fileNameInput.current?.focus()
+    } finally { setCreating(false) }
+  }
+
   function viewChanges(change: Change) {
     if (selectedPath !== change.path) {
       setPatch(null)
@@ -99,6 +130,7 @@ export function Inspector({ folder, changes, gitError, tab, setTab, revision, op
     const items: MenuItem[] = []
     if (directory) {
       const open = expanded.has(path)
+      items.push({ label: 'New File…', icon: FilePlus, disabled: creating, run: () => startFile(path) })
       items.push({ label: open ? 'Collapse folder' : 'Expand folder', icon: open ? Folder : FolderOpen, run: () => toggle(path) })
     } else if (!deleted) {
       items.push({ label: 'Open in editor', icon: FileCode2, run: () => openFile(path) })
@@ -149,10 +181,32 @@ export function Inspector({ folder, changes, gitError, tab, setTab, revision, op
       : tab === 'files' ? <div className="inspector-scroll">
         <div className="tree-root" tabIndex={0} title={folder.path}
           {...bindMenu(`Folder options for ${folder.name}`, () => [
+            { label: 'New File…', icon: FilePlus, disabled: creating, run: () => startFile('') },
             { label: 'Reveal in Finder', icon: FolderOpen, run: () => reveal('') },
             { label: 'Copy folder path', icon: Copy, run: () => copyPath(folder.path) },
             { label: 'Refresh files and changes', icon: RefreshCw, divider: true, run: refresh },
-          ])}><FolderOpen size={15}/><span>{folder.name}</span></div>
+          ])}><FolderOpen size={15}/><span>{folder.name}</span>
+          <button ref={newFileButton} className="icon-btn" title="New File" aria-label="New File"
+            disabled={creating} onClick={() => startFile('')}><FilePlus size={16}/></button>
+        </div>
+        {newFile && <form className="new-file" aria-busy={creating}
+          onSubmit={event => { event.preventDefault(); void submitFile() }}
+          onKeyDown={event => {
+            if (event.key !== 'Escape' || event.nativeEvent.isComposing) return
+            event.stopPropagation()
+            if (!creating) cancelFile()
+          }}>
+          <label htmlFor="new-file-name" title={newFile.folder || folder.name}>New file in {newFile.folder || folder.name}</label>
+          <div className="new-file-controls">
+            <input id="new-file-name" ref={fileNameInput} autoFocus required value={newFile.name} readOnly={creating}
+              placeholder="File name" spellCheck={false} autoCapitalize="off" autoCorrect="off"
+              onChange={event => setNewFile({ ...newFile, name: event.target.value, error: '' })}/>
+            <button type="submit" className="primary-button" disabled={creating || !newFile.name.trim()}>Create</button>
+            <button type="button" className="icon-btn" title="Cancel" aria-label="Cancel" disabled={creating}
+              onClick={cancelFile}><X size={15}/></button>
+          </div>
+          {newFile.error && <p className="panel-error" role="alert">{newFile.error}</p>}
+        </form>}
         {treeError && <p className="panel-error" role="alert">{treeError}</p>}
         {renderTree('', 0)}
         {tree['']?.length === 0 && <p className="panel-note">This folder is empty.</p>}

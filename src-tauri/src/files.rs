@@ -140,6 +140,32 @@ pub fn read(directory: &Path, path: &str) -> Result<ReadFile> {
     read_text(&resolve(directory, path, false)?)
 }
 
+pub fn create(directory: &Path, folder: &str, name: &str) -> Result<String> {
+    if name.trim().is_empty() || name.contains(['/', '\0']) || relative(name, false).is_err() {
+        return Err("Enter a valid file name.".into());
+    }
+
+    let parent = resolve(directory, folder, true)?;
+    let target = parent.join(name);
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(target)
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::AlreadyExists {
+                "An item with that name already exists in this folder.".into()
+            } else {
+                message(error)
+            }
+        })?;
+
+    Ok(if folder.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{}/{name}", folder.trim_end_matches('/'))
+    })
+}
+
 #[cfg(target_os = "macos")]
 pub fn move_to_trash(directory: &Path, path: &str) -> Result<()> {
     use objc2::rc::autoreleasepool;
@@ -345,6 +371,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn creates_empty_files_in_existing_folders_without_overwriting() {
+        let folder = tempfile::tempdir().unwrap();
+        let project = folder.path().canonicalize().unwrap();
+        fs::create_dir(project.join("notes")).unwrap();
+
+        assert_eq!(create(&project, "", ".draft").unwrap(), ".draft");
+        let path = create(&project, "notes", "idea draft.txt").unwrap();
+        assert_eq!(path, "notes/idea draft.txt");
+        assert!(
+            matches!(read(&project, &path), Ok(ReadFile::Text { content }) if content.is_empty())
+        );
+        save(&project, &path, "", "first draft").unwrap();
+        assert!(create(&project, "notes", "idea draft.txt").is_err());
+        assert_eq!(
+            fs::read_to_string(project.join(path)).unwrap(),
+            "first draft"
+        );
+        assert!(create(&project, "", "notes").is_err());
+        assert!(create(&project, "missing", "draft").is_err());
+        assert!(create(&project, "../", "draft").is_err());
+        for name in [
+            "",
+            " ",
+            ".",
+            "..",
+            ".Git",
+            "notes/hidden",
+            "draft/",
+            "bad\0name",
+        ] {
+            assert!(create(&project, "", name).is_err(), "{name:?}");
+        }
+    }
+
+    #[test]
     fn rejects_stale_editor_writes_and_preserves_line_endings() {
         let folder = tempfile::tempdir().unwrap();
         let project = folder.path().canonicalize().unwrap();
@@ -394,6 +455,11 @@ mod tests {
         assert!(read(&project, "outside/note").is_err());
         assert!(save(&project, "outside/note", "original", "updated").is_err());
         assert!(read(&project, "../note").is_err());
+        assert!(create(&project, "outside", "new").is_err());
+        assert!(!outside.path().join("new").exists());
+        std::os::unix::fs::symlink(outside.path().join("missing"), project.join("link")).unwrap();
+        assert!(create(&project, "", "link").is_err());
+        assert!(!outside.path().join("missing").exists());
         assert_eq!(
             fs::read_to_string(outside.path().join("note")).unwrap(),
             "original"

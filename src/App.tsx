@@ -1279,8 +1279,15 @@ export default function App() {
     {inspector && <Activity mode={inspectorVisible ? 'visible' : 'hidden'}>
       <Inspector key={scopeKey} folder={folder} tab={inspectorTab} setTab={setInspectorTab}
         revision={revision} changes={changes} gitError={gitError} refresh={refresh} activePath={draft?.path}
-        openFile={path => {
-          void openFile(path).then(() => { if (inspectorOverlay) { setInspector(false); requestAnimationFrame(() => content.current?.focus()) } })
+        openFile={(path, position) => {
+          if (currentWorkspace.current !== folderId) return
+          if (position && inspectorOverlay) setInspector(false)
+          void openFile(path, position).then(() => {
+            if (!position && inspectorOverlay && currentWorkspace.current === folderId) {
+              setInspector(false)
+              requestAnimationFrame(() => content.current?.focus())
+            }
+          })
         }} onClose={closeInspector} turnDiff={thread.diff} inactive={projectsOverlay}
         bindMenu={context.bind} copyPath={path => void copyText(path)}
         reveal={path => { if (folderId !== undefined) void revealProjectItem(folderId, path).catch(report) }}
