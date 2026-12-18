@@ -446,6 +446,25 @@ async fn read_file(
 }
 
 #[tauri::command]
+async fn create_file(
+    app: AppHandle,
+    project_id: Option<String>,
+    folder: String,
+    name: String,
+) -> Result<String> {
+    background(move || {
+        files::create(
+            &app.state::<AppState>()
+                .store
+                .workspace_dir(project_id.as_deref())?,
+            &folder,
+            &name,
+        )
+    })
+    .await
+}
+
+#[tauri::command]
 async fn save_file(
     app: AppHandle,
     project_id: Option<String>,
@@ -605,6 +624,7 @@ fn main() {
             list_files,
             move_to_trash,
             read_file,
+            create_file,
             read_chat_image,
             save_file,
             git_changes,

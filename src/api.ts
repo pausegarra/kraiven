@@ -165,6 +165,8 @@ export const setProjectGroupModelDefaults = (groupId: string, defaults: ModelDef
     groupId, model: defaults.defaultModel, effort: defaults.defaultEffort,
   })
 export const listFiles = (projectId: string | null, path: string) => invoke<Entry[]>('list_files', { projectId, path })
+export const createFile = (projectId: string | null, folder: string, name: string) =>
+  invoke<string>('create_file', { projectId, folder, name })
 export const moveToTrash = (projectId: string | null, path: string) => invoke<void>('move_to_trash', { projectId, path })
 export const readChatImage = (chatId: string, path: string) => invoke<string>('read_chat_image', { chatId, path })
 type FileRead = { type: 'text'; content: string } | { type: 'unsupported'; message: string }
