@@ -414,6 +414,12 @@ summary::-webkit-details-marker { display: none }
   border-radius: 5px;
 }
 .work-tabs .file-tab-close:focus-visible { outline-offset: -2px }
+.work-tabs .terminal-tab { flex: 0 0 auto }
+.work-tabs .new-terminal-tab { gap: 2px; margin-inline-start: auto; flex: none }
+.terminal-pane { display: flex; flex: 1; flex-direction: column; min-height: 0; min-width: 0; background: #121b19 }
+.terminal-pane[hidden] { display: none }
+.terminal-screen { flex: 1; min-height: 0; margin: 8px; overflow: hidden; background: #121b19; font-family: var(--mono) }
+.terminal-status { padding: 6px 10px; border-top: 1px solid var(--line); color: var(--muted) }
 .editor-toolbar, .editor-status { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-bottom: 1px solid var(--line); min-width: 0 }
 .editor-path { display: flex; align-items: center; gap: 7px; flex: 1; min-width: 0; color: var(--muted) }
 .editor-path span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
