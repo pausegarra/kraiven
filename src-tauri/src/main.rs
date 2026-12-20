@@ -4,6 +4,8 @@ mod chat_images;
 mod codex;
 mod files;
 mod store;
+#[cfg(unix)]
+mod terminal;
 mod usage;
 
 use codex::Codex;
@@ -18,6 +20,8 @@ struct AppState {
     store: Store,
     codex: Codex,
     usage: usage::UsageIndex,
+    #[cfg(unix)]
+    terminals: terminal::Terminals,
 }
 
 async fn background<T: Send + 'static>(
@@ -599,6 +603,8 @@ fn main() {
                 store,
                 codex: Codex::default(),
                 usage: usage::UsageIndex::default(),
+                #[cfg(unix)]
+                terminals: terminal::Terminals::default(),
             });
             Ok(())
         })
@@ -631,12 +637,25 @@ fn main() {
             git_diff,
             codex_action,
             usage_report,
+            #[cfg(unix)]
+            terminal::start_terminal,
+            #[cfg(unix)]
+            terminal::read_terminal,
+            #[cfg(unix)]
+            terminal::write_terminal,
+            #[cfg(unix)]
+            terminal::resize_terminal,
+            #[cfg(unix)]
+            terminal::close_terminal,
         ])
         .build(tauri::generate_context!())
         .expect("Failed to start Kraiven")
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
-                app.state::<AppState>().codex.shutdown();
+                let state = app.state::<AppState>();
+                #[cfg(unix)]
+                state.terminals.shutdown();
+                state.codex.shutdown();
             }
         });
 }

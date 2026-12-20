@@ -1,6 +1,6 @@
-import { Activity, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
+import { Activity, lazy, Suspense, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
-import { Archive, ArchiveRestore, ChartNoAxesColumnIncreasing, Check, ChevronDown, ChevronRight, CircleUserRound, Copy, FileCode2, Folder, FolderOpen, FolderPlus, FolderTree, GitBranch, MessageSquare, PanelLeft, PanelRight, Pencil, Plus, SlidersHorizontal, X } from 'lucide-react'
+import { Archive, ArchiveRestore, ChartNoAxesColumnIncreasing, Check, ChevronDown, ChevronRight, CircleUserRound, Copy, FileCode2, Folder, FolderOpen, FolderPlus, FolderTree, GitBranch, MessageSquare, PanelLeft, PanelRight, Pencil, Plus, SlidersHorizontal, SquareTerminal, X } from 'lucide-react'
 import { ask } from '@tauri-apps/plugin-dialog'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { useContextMenu } from './ContextMenu'
@@ -38,13 +38,17 @@ import { disconnectThread, emptyThread, failSend, hydrate, queueMessage, receive
 import type { Thread } from './thread'
 
 const macTitleBar = available && navigator.userAgent.includes('Macintosh')
+const terminalsAvailable = available && !navigator.userAgent.includes('Windows')
+const TerminalPane = lazy(() => import('./TerminalPane'))
 const initialWorkspace: Omit<Workspace, 'permissionMode'> = { projects: [], projectGroups: [], accounts: [], chats: [] }
-type WorkView = 'chat' | 'editor'
+type WorkView = 'chat' | 'editor' | { terminalId: number }
+type TerminalTab = { id: number; projectId: string; number: number }
 type MenuScreen = { type: 'accounts' | 'usage' | 'standalone-archives' }
   | { type: 'project'; projectId: string } | { type: 'project-group'; groupId: string | null }
 type MenuEntry = { key: number; screen: MenuScreen; opener: HTMLElement | null; projectsOverlay: boolean }
 type Scope = string | null | undefined
 const standaloneLabel = 'Standalone chats'
+const terminalLabel = (tab: TerminalTab) => tab.number === 1 ? 'Terminal' : `Terminal ${tab.number}`
 
 export default function App() {
   const [workspace, updateWorkspace] = useState(initialWorkspace)
@@ -58,6 +62,8 @@ export default function App() {
   const [permissionMode, setPermissionMode] = useState<PermissionMode>('ask')
   const [changingPermissions, setChangingPermissions] = useState(false)
   const [workView, setWorkView] = useState<WorkView>('chat')
+  const [terminals, setTerminals] = useState<TerminalTab[]>([])
+  const nextTerminalId = useRef(0)
   const [menuStack, setMenuStack] = useState<MenuEntry[]>([])
   const menuCounter = useRef(0)
   const [inspector, setInspector] = useState(() => window.innerWidth > 1000)
@@ -113,7 +119,8 @@ export default function App() {
   const content = useRef<HTMLElement>(null)
   const activeMenu = menuStack.at(-1)
   const screen = activeMenu?.screen
-  const view = screen?.type ?? workView
+  const view = screen?.type ?? (typeof workView === 'string' ? workView : 'terminal')
+  const terminalId = typeof workView === 'object' ? workView.terminalId : undefined
   const projectsOverlay = showProjects && width <= 820
   const inspectorVisible = inspector && !activeMenu
   const inspectorOverlay = inspectorVisible && (width <= 620 || (showProjects && width <= 940))
@@ -128,6 +135,8 @@ export default function App() {
   const scopeKey = standalone ? 'standalone' : scope ?? ''
   const projects = workspace.projects.filter(entry => !entry.archived)
   const project = projects.find(entry => entry.id === scope)
+  const projectTerminals = terminals.filter(tab => tab.projectId === project?.id)
+  const activeTerminal = projectTerminals.find(tab => tab.id === terminalId)
   const parentGroup = workspace.projectGroups.find(group => group.id === project?.groupId)
   const settingsProject = screen?.type === 'project' ? projects.find(entry => entry.id === screen.projectId) : undefined
   const settingsParent = workspace.projectGroups.find(group => group.id === settingsProject?.groupId)
@@ -550,6 +559,7 @@ export default function App() {
       await archiveProject(item.id)
       const data = await getWorkspace()
       updateWorkspace(data)
+      setTerminals(old => old.filter(tab => tab.projectId !== item.id))
       if (currentWorkspace.current === item.id) switchWorkspace(data.projects.find(project => !project.archived)?.id)
       else setMenuStack(stack => stack.filter(entry => entry.screen.type !== 'project' || entry.screen.projectId !== item.id))
     } catch (value) { report(value) }
@@ -579,9 +589,33 @@ export default function App() {
     } catch (value) { report(value); return false }
   }
 
+  function newTerminal(item: Project) {
+    const id = ++nextTerminalId.current
+    setTerminals(old => {
+      const number = Math.max(0, ...old.filter(tab => tab.projectId === item.id).map(tab => tab.number)) + 1
+      return [...old, { id, projectId: item.id, number }]
+    })
+    if (item.id !== scope) switchWorkspace(item.id)
+    if (projectsOverlay) setShowProjects(false)
+    if (inspectorOverlay) setInspector(false)
+    setMenuStack([])
+    setWorkView({ terminalId: id })
+  }
+
+  function closeTerminalTab(id: number) {
+    setTerminals(old => old.filter(tab => tab.id !== id))
+    setWorkView(current => {
+      if (typeof current === 'string' || current.terminalId !== id) return current
+      const remaining = projectTerminals.filter(tab => tab.id !== id)
+      const next = remaining.at(-1)
+      return next ? { terminalId: next.id } : draft ? 'editor' : 'chat'
+    })
+  }
+
   function projectMenu(item: Project): MenuItem[] {
     return [
       { label: 'New chat', icon: Plus, run: () => item.id === scope ? newChat() : switchWorkspace(item.id) },
+      ...(terminalsAvailable ? [{ label: 'New terminal', icon: SquareTerminal, run: () => newTerminal(item) }] : []),
       { label: 'Project settings', icon: SlidersHorizontal, run: () => openProjectSettings(item) },
       { label: 'Reveal in Finder', icon: FolderOpen, divider: true, run: () => void revealProjectItem(item.id).catch(report) },
       { label: 'Copy project path', icon: Copy, run: () => void copyText(item.path) },
@@ -956,7 +990,7 @@ export default function App() {
       setFileOpenError(current => current?.projectId === folderId && affected(`${scopeKey}:${current.path}`) ? undefined : current)
       if (affected(currentEditingKey.current)) {
         setEditingKey('')
-        setWorkView('chat')
+        setWorkView(current => current === 'editor' ? 'chat' : current)
       }
       return true
     } catch (value) {
@@ -980,14 +1014,15 @@ export default function App() {
       })
       if (currentEditingKey.current === key) {
         setEditingKey('')
-        setWorkView('chat')
+        setWorkView(current => current === 'editor' ? 'chat' : current)
       }
     } catch (value) { report(value) }
     finally { closingFile.current = false }
   }
 
   const closeActiveTab = useEffectEvent(() => {
-    if (view === 'editor' && draft) void closeFile()
+    if (view === 'terminal' && activeTerminal) closeTerminalTab(activeTerminal.id)
+    else if (view === 'editor' && draft) void closeFile()
     else if (view === 'chat' && chatId) {
       setChatId('')
       if (draft) setWorkView('editor')
@@ -1135,7 +1170,7 @@ export default function App() {
           ? <span className="crumb-title" data-tauri-drag-region="false" title={chat.title} tabIndex={showProjects ? undefined : 0}
             {...context.bind(`Options for ${chat.title}`, () => chatMenu(chat))}>{chat.title}</span>
           : <span className="crumb-title">{view === 'usage' ? 'Usage' : view === 'accounts' ? 'Accounts' : view === 'project' ? 'Settings' : view === 'standalone-archives' ? 'Archived'
-            : view === 'editor' ? draft?.path.split('/').pop() : 'Chat'}</span>}</>}
+            : view === 'editor' ? draft?.path.split('/').pop() : view === 'terminal' ? 'Terminal' : 'Chat'}</span>}</>}
       </div>
       <div className="top-actions">
         <button className={'account-trigger ' + (view === 'usage' ? 'active' : '')} aria-pressed={view === 'usage'} aria-label="Usage"
@@ -1242,16 +1277,29 @@ export default function App() {
         {renderMenu(entry)}
       </Activity>)}
       <Activity mode={activeMenu ? 'hidden' : 'visible'}>
-        {folder && draft && <div className="work-tabs">
-          <button aria-pressed={workView === 'chat'} className={workView === 'chat' ? 'current' : ''} onClick={() => setWorkView('chat')}><MessageSquare size={14}/> Chat</button>
-          <div className={`file-tab ${workView === 'editor' ? 'current' : ''}`}>
+        {folder && (draft || (project && terminalsAvailable)) && <div className="work-tabs">
+          <button type="button" aria-pressed={workView === 'chat'} className={workView === 'chat' ? 'current' : ''} onClick={() => setWorkView('chat')}><MessageSquare size={14}/> Chat</button>
+          {draft && <div className={`file-tab ${workView === 'editor' ? 'current' : ''}`}>
             <button type="button" className="file-tab-label" aria-pressed={workView === 'editor'} onClick={() => setWorkView('editor')}>
               <FileCode2 size={14}/><span>{draft.path.split('/').pop()}</span>{isDirty(draft) && <i className="unsaved-dot" title="Unsaved"/>}
             </button>
             <button type="button" className="file-tab-close" title="Close file" aria-label="Close file"
               aria-keyshortcuts={workView === 'editor' ? 'Meta+W' : undefined} disabled={savingKey === editingKey}
               onClick={() => void closeFile()}><X size={14}/></button>
-          </div>
+          </div>}
+          {projectTerminals.map(tab => {
+            const label = terminalLabel(tab)
+            const current = tab.id === terminalId
+            return <div key={tab.id} className={`file-tab terminal-tab ${current ? 'current' : ''}`}>
+              <button type="button" className="file-tab-label" aria-pressed={current} onClick={() => setWorkView({ terminalId: tab.id })}>
+                <SquareTerminal size={14}/><span>{label}</span>
+              </button>
+              <button type="button" className="file-tab-close" title={`Close ${label}`} aria-label={`Close ${label}`}
+                aria-keyshortcuts={current ? 'Meta+W' : undefined} onClick={() => closeTerminalTab(tab.id)}><X size={14}/></button>
+            </div>
+          })}
+          {project && terminalsAvailable && <button type="button" className="new-terminal-tab" title="New terminal" aria-label="New terminal"
+            onClick={() => newTerminal(project)}><SquareTerminal size={15}/><Plus size={12}/></button>}
         </div>}
         {workView === 'editor' && draft ? <Editor key={editingKey} draft={draft} position={editorPosition} saving={savingKey === editingKey} error={editorError}
           onChange={value => {
@@ -1260,7 +1308,7 @@ export default function App() {
             }
           }}
           onSave={() => void writeFile()} onReload={() => void openFile(draft.path, undefined, true)}/>
-        : <Conversation folder={folder} standalone={standalone} chat={chat} thread={thread} profiles={workspace.accounts} profileId={profileId} online={online}
+        : !activeTerminal && <Conversation folder={folder} standalone={standalone} chat={chat} thread={thread} profiles={workspace.accounts} profileId={profileId} online={online}
           models={modelCatalog[profileId] ?? []} modelSettings={modelSettings} permissionMode={permissionMode}
           setPermissionMode={mode => void choosePermissions(mode)} showArchives={() => { if (standalone) openStandaloneArchives(); else if (project) openProjectSettings(project) }}
           input={input} pending={!ready || !!pendingChat || changingPermissions} attachments={attachments.items} readingAttachments={attachments.reading}
@@ -1274,6 +1322,10 @@ export default function App() {
           addProject={() => void pickProject()} newStandaloneChat={newStandaloneChat} openAccounts={openAccounts} respond={respond}
           openFile={openFile} openLink={openLink}/>}
       </Activity>
+      <Suspense fallback={null}>{terminals.filter(tab => projects.some(item => item.id === tab.projectId)).map(tab => {
+        const visible = view === 'terminal' && activeTerminal?.id === tab.id
+        return <TerminalPane key={tab.id} projectId={tab.projectId} label={terminalLabel(tab)} visible={visible} focus={visible && !overlay}/>
+      })}</Suspense>
     </main>
 
     {inspector && <Activity mode={inspectorVisible ? 'visible' : 'hidden'}>
