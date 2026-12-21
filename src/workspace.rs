@@ -2321,6 +2321,8 @@ impl Render for Workspace {
                 } else if ui.chat.is_some() {
                     ui.chat = None;
                     ui.sync_scope(window, cx);
+                } else {
+                    cx.propagate();
                 }
             }))
             .on_key_down(cx.listener(|ui, event: &gpui::KeyDownEvent, window, cx| {

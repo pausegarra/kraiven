@@ -61,6 +61,7 @@ fn start(cx: &mut App) {
         }
     });
     cx.on_action(|_: &CloseWindow, cx| request_active_window_close(cx, false));
+    cx.on_action(|_: &CloseTab, cx| request_active_window_close(cx, false));
     use chat::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
     cx.set_menus([
         Menu {
@@ -79,7 +80,7 @@ fn start(cx: &mut App) {
         },
         Menu {
             name: "File".into(),
-            items: vec![MenuItem::action("Close Tab", CloseTab)],
+            items: vec![MenuItem::action("Close Tab or Window", CloseTab)],
             disabled: false,
         },
         Menu {
@@ -168,28 +169,33 @@ fn start(cx: &mut App) {
 }
 
 fn request_active_window_close(cx: &mut App, quit_if_no_window: bool) {
-    if let Some(window) = cx
-        .active_window()
-        .or_else(|| cx.windows().into_iter().next())
-    {
-        let _ = window.update(cx, |_, window, cx| {
-            let close = match window.root::<Workspace>().flatten() {
-                Some(workspace) => workspace.update(cx, |ui, cx| ui.should_close(window, cx)),
-                None => true,
-            };
-            if close {
-                window.remove_window();
-            }
-        });
-    } else if quit_if_no_window {
-        cx.quit();
-    }
+    cx.defer(move |cx| {
+        if let Some(window) = cx
+            .active_window()
+            .or_else(|| cx.windows().into_iter().next())
+        {
+            let _ = window.update(cx, |_, window, cx| {
+                let close = match window.root::<Workspace>().flatten() {
+                    Some(workspace) => workspace.update(cx, |ui, cx| ui.should_close(window, cx)),
+                    None => true,
+                };
+                if close {
+                    window.remove_window();
+                }
+            });
+        } else if quit_if_no_window {
+            cx.quit();
+        }
+    });
 }
 
-fn with_active_window(cx: &mut App, f: impl FnOnce(&gpui::Window)) {
-    if let Some(window) = cx.active_window() {
-        let _ = window.update(cx, |_, window, _| f(window));
-    }
+fn with_active_window(cx: &mut App, f: impl FnOnce(&gpui::Window) + 'static) {
+    // GPUI returns the window to the app after the action handler finishes.
+    cx.defer(move |cx| {
+        if let Some(window) = cx.active_window() {
+            let _ = window.update(cx, |_, window, _| f(window));
+        }
+    });
 }
 
 fn open_workspace() -> Result<(Arc<AppState>, Arc<prefs::Prefs>), String> {
