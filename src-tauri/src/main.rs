@@ -642,6 +642,8 @@ fn main() {
             #[cfg(unix)]
             terminal::read_terminal,
             #[cfg(unix)]
+            terminal::terminal_exit,
+            #[cfg(unix)]
             terminal::write_terminal,
             #[cfg(unix)]
             terminal::resize_terminal,

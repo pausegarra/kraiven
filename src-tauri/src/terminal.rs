@@ -1,10 +1,13 @@
 use crate::{background, files, message, AppState, Result};
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, BorrowedFd};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tauri::{ipc::Response, AppHandle, Manager, State};
 use tokio::{io::unix::AsyncFd, sync::watch};
 use uuid::Uuid;
@@ -83,8 +86,44 @@ impl Session {
     fn close(&self) {
         self.closed.send_replace(true);
         if let Some(mut child) = self.child.lock().unwrap().take() {
-            if matches!(child.try_wait(), Ok(None)) && child.kill().is_ok() {
-                let _ = child.wait();
+            if matches!(child.try_wait(), Ok(None)) {
+                if let Some(group) = self
+                    .master
+                    .lock()
+                    .unwrap()
+                    .process_group_leader()
+                    .filter(|group| *group > 1)
+                {
+                    // A job-control shell can delegate the foreground to a separate group.
+                    unsafe { libc::kill(-group, libc::SIGHUP) };
+                }
+                if child.kill().is_ok() {
+                    let _ = child.wait();
+                }
+            }
+        }
+    }
+
+    async fn exit(&self) -> Result<TerminalExit> {
+        let mut closed = self.closed.subscribe();
+        loop {
+            {
+                let mut child = self.child.lock().unwrap();
+                if let Some(process) = child.as_mut() {
+                    if let Some(status) = process.try_wait().map_err(message)? {
+                        child.take();
+                        return Ok(TerminalExit {
+                            code: status.exit_code(),
+                            signal: status.signal().map(str::to_owned),
+                        });
+                    }
+                } else {
+                    return Err("The terminal has closed.".into());
+                }
+            }
+            tokio::select! {
+                _ = closed.wait_for(|closed| *closed) => return Err("The terminal has closed.".into()),
+                _ = tokio::time::sleep(Duration::from_millis(25)) => {}
             }
         }
     }
@@ -130,12 +169,79 @@ fn size(cols: u16, rows: u16) -> PtySize {
     }
 }
 
+#[derive(Deserialize)]
+pub struct SavedCommand {
+    command: String,
+    directory: String,
+}
+
+#[derive(Serialize)]
+pub struct TerminalExit {
+    code: u32,
+    signal: Option<String>,
+}
+
+fn command_directory(root: &Path, directory: &str) -> Result<PathBuf> {
+    let mut relative = PathBuf::new();
+    for part in Path::new(directory).components() {
+        match part {
+            Component::CurDir => {}
+            Component::Normal(name) => relative.push(name),
+            Component::ParentDir if relative.pop() => {}
+            _ => {
+                return Err(format!(
+                    "Working directory “{directory}” must be inside the project."
+                ))
+            }
+        }
+    }
+    let requested = root.join(relative);
+    let resolved = requested.canonicalize().map_err(|error| {
+        format!(
+            "Cannot open working directory “{}”: {error}",
+            requested.display()
+        )
+    })?;
+    if !resolved.starts_with(root) {
+        return Err(format!(
+            "Working directory “{}” points outside the project.",
+            requested.display()
+        ));
+    }
+    if !resolved.is_dir() {
+        return Err(format!("“{}” is not a directory.", requested.display()));
+    }
+    Ok(resolved)
+}
+
+fn saved_command(root: &Path, run: SavedCommand) -> Result<CommandBuilder> {
+    if run.command.trim().is_empty() {
+        return Err("Enter a command to run.".into());
+    }
+    let directory = command_directory(root, &run.directory)?;
+    let shell = CommandBuilder::new_default_prog().get_shell();
+    let mut command = CommandBuilder::new("/bin/sh");
+    // Pass all user text as arguments. The wrapper also guards against portable-pty
+    // falling back to the home directory if the chosen directory has just disappeared.
+    command.args([
+        "-c",
+        r#"cd -P -- "$1" && exec "$2" -ilc "$3""#,
+        "kraiven-command",
+    ]);
+    command.arg(&directory);
+    command.arg(shell);
+    command.arg(run.command);
+    command.cwd(directory);
+    Ok(command)
+}
+
 #[tauri::command]
 pub async fn start_terminal(
     app: AppHandle,
     project_id: String,
     cols: u16,
     rows: u16,
+    run: Option<SavedCommand>,
 ) -> Result<String> {
     background(move || {
         let state = app.state::<AppState>();
@@ -143,8 +249,14 @@ pub async fn start_terminal(
         if project.archived {
             return Err("Project not found.".into());
         }
-        let mut command = CommandBuilder::new_default_prog();
-        command.cwd(files::root(&project.path)?);
+        let root = files::root(&project.path)?;
+        let mut command = if let Some(run) = run {
+            saved_command(&root, run)?
+        } else {
+            let mut command = CommandBuilder::new_default_prog();
+            command.cwd(root);
+            command
+        };
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
         // A GUI launch can have no locale, in which case programs may default to ASCII.
@@ -167,6 +279,12 @@ pub async fn start_terminal(
         Ok(id)
     })
     .await
+}
+
+#[tauri::command]
+pub async fn terminal_exit(state: State<'_, AppState>, id: String) -> Result<TerminalExit> {
+    let session = state.terminals.get(&id).ok_or("The terminal has closed.")?;
+    session.exit().await
 }
 
 #[tauri::command]
@@ -221,7 +339,51 @@ pub async fn close_terminal(app: AppHandle, id: String) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
+
+    #[test]
+    fn saved_command_uses_relative_directory_and_reports_exit_status() {
+        tauri::async_runtime::block_on(async {
+            tokio::time::timeout(Duration::from_secs(10), async {
+                let directory = tempfile::tempdir().unwrap();
+                let root = directory.path().canonicalize().unwrap();
+                let app = root.join("app with spaces");
+                std::fs::create_dir(&app).unwrap();
+                let command = saved_command(
+                    &root,
+                    SavedCommand {
+                        command: "pwd -P; exit 7".into(),
+                        directory: "./app with spaces".into(),
+                    },
+                )
+                .unwrap();
+                let session = Session::spawn(command, size(80, 24)).unwrap();
+                let mut output = Vec::new();
+                loop {
+                    let chunk = session.read().await.unwrap();
+                    if chunk.is_empty() {
+                        break;
+                    }
+                    output.extend(chunk);
+                }
+                assert!(String::from_utf8_lossy(&output).contains(app.to_str().unwrap()));
+                assert_eq!(session.exit().await.unwrap().code, 7);
+            })
+            .await
+            .unwrap();
+        });
+    }
+
+    #[test]
+    fn saved_command_rejects_missing_and_outside_directories() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path().canonicalize().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), root.join("outside")).unwrap();
+        assert_eq!(command_directory(&root, "").unwrap(), root);
+        for directory in ["missing", "../outside", "outside", "/tmp"] {
+            assert!(command_directory(&root, directory).is_err(), "{directory}");
+        }
+    }
 
     #[test]
     fn terminal_uses_project_directory_and_pty_dimensions() {
