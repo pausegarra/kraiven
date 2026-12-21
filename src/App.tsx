@@ -19,6 +19,8 @@ import { Inspector } from './Inspector'
 import { Usage } from './Usage'
 import { ProjectSettings } from './ProjectSettings'
 import { ProjectGroupSettings } from './ProjectGroupSettings'
+import { QuickCommands } from './QuickCommands'
+import type { QuickCommand } from './QuickCommands'
 import { PanelResizer, panelSizes, usePanelWidth } from './PanelResizer'
 import { projectModelSettings, resolveModel } from './model-preferences'
 import { effectiveProjectAccount, inheritsAccount } from './account-preferences'
@@ -42,13 +44,13 @@ const terminalsAvailable = available && !navigator.userAgent.includes('Windows')
 const TerminalPane = lazy(() => import('./TerminalPane'))
 const initialWorkspace: Omit<Workspace, 'permissionMode'> = { projects: [], projectGroups: [], accounts: [], chats: [] }
 type WorkView = 'chat' | 'editor' | { terminalId: number }
-type TerminalTab = { id: number; projectId: string; number: number }
+type TerminalTab = { id: number; projectId: string; number: number; run?: QuickCommand; finished?: boolean }
 type MenuScreen = { type: 'accounts' | 'usage' | 'standalone-archives' }
   | { type: 'project'; projectId: string } | { type: 'project-group'; groupId: string | null }
 type MenuEntry = { key: number; screen: MenuScreen; opener: HTMLElement | null; projectsOverlay: boolean }
 type Scope = string | null | undefined
 const standaloneLabel = 'Standalone chats'
-const terminalLabel = (tab: TerminalTab) => tab.number === 1 ? 'Terminal' : `Terminal ${tab.number}`
+const terminalLabel = (tab: TerminalTab) => tab.run?.name ?? (tab.number === 1 ? 'Terminal' : `Terminal ${tab.number}`)
 
 export default function App() {
   const [workspace, updateWorkspace] = useState(initialWorkspace)
@@ -63,7 +65,9 @@ export default function App() {
   const [changingPermissions, setChangingPermissions] = useState(false)
   const [workView, setWorkView] = useState<WorkView>('chat')
   const [terminals, setTerminals] = useState<TerminalTab[]>([])
+  const [terminalFocus, setTerminalFocus] = useState(0)
   const nextTerminalId = useRef(0)
+  const closingTerminals = useRef(new Set<number>())
   const [menuStack, setMenuStack] = useState<MenuEntry[]>([])
   const menuCounter = useRef(0)
   const [inspector, setInspector] = useState(() => window.innerWidth > 1000)
@@ -589,11 +593,17 @@ export default function App() {
     } catch (value) { report(value); return false }
   }
 
-  function newTerminal(item: Project) {
+  function newTerminal(item: Project, run?: QuickCommand) {
+    const activeRun = run && terminals.find(tab => tab.projectId === item.id && tab.run?.id === run.id && !tab.finished)
+    if (activeRun) {
+      setWorkView({ terminalId: activeRun.id })
+      setTerminalFocus(value => value + 1)
+      return
+    }
     const id = ++nextTerminalId.current
     setTerminals(old => {
-      const number = Math.max(0, ...old.filter(tab => tab.projectId === item.id).map(tab => tab.number)) + 1
-      return [...old, { id, projectId: item.id, number }]
+      const number = run ? 0 : Math.max(0, ...old.filter(tab => tab.projectId === item.id).map(tab => tab.number)) + 1
+      return [...old, { id, projectId: item.id, number, run }]
     })
     if (item.id !== scope) switchWorkspace(item.id)
     if (projectsOverlay) setShowProjects(false)
@@ -602,7 +612,22 @@ export default function App() {
     setWorkView({ terminalId: id })
   }
 
-  function closeTerminalTab(id: number) {
+  async function closeTerminalTab(id: number) {
+    const tab = terminals.find(item => item.id === id)
+    if (!tab || closingTerminals.current.has(id)) return
+    if (tab.run && !tab.finished) {
+      closingTerminals.current.add(id)
+      try {
+        if (!await ask(`Stop “${tab.run.name}” and close its terminal?`, {
+          title: 'Close terminal', kind: 'warning', okLabel: 'Stop and close',
+        })) return
+      } catch (value) {
+        report(value)
+        return
+      } finally {
+        closingTerminals.current.delete(id)
+      }
+    }
     setTerminals(old => old.filter(tab => tab.id !== id))
     setWorkView(current => {
       if (typeof current === 'string' || current.terminalId !== id) return current
@@ -1021,7 +1046,7 @@ export default function App() {
   }
 
   const closeActiveTab = useEffectEvent(() => {
-    if (view === 'terminal' && activeTerminal) closeTerminalTab(activeTerminal.id)
+    if (view === 'terminal' && activeTerminal) void closeTerminalTab(activeTerminal.id)
     else if (view === 'editor' && draft) void closeFile()
     else if (view === 'chat' && chatId) {
       setChatId('')
@@ -1295,11 +1320,13 @@ export default function App() {
                 <SquareTerminal size={14}/><span>{label}</span>
               </button>
               <button type="button" className="file-tab-close" title={`Close ${label}`} aria-label={`Close ${label}`}
-                aria-keyshortcuts={current ? 'Meta+W' : undefined} onClick={() => closeTerminalTab(tab.id)}><X size={14}/></button>
+                aria-keyshortcuts={current ? 'Meta+W' : undefined} onClick={() => void closeTerminalTab(tab.id)}><X size={14}/></button>
             </div>
           })}
           {project && terminalsAvailable && <button type="button" className="new-terminal-tab" title="New terminal" aria-label="New terminal"
             onClick={() => newTerminal(project)}><SquareTerminal size={15}/><Plus size={12}/></button>}
+          {project && terminalsAvailable && <QuickCommands key={project.id} projectId={project.id}
+            run={command => newTerminal(project, command)} report={report}/>}
         </div>}
         {workView === 'editor' && draft ? <Editor key={editingKey} draft={draft} position={editorPosition} saving={savingKey === editingKey} error={editorError}
           onChange={value => {
@@ -1324,7 +1351,9 @@ export default function App() {
       </Activity>
       <Suspense fallback={null}>{terminals.filter(tab => projects.some(item => item.id === tab.projectId)).map(tab => {
         const visible = view === 'terminal' && activeTerminal?.id === tab.id
-        return <TerminalPane key={tab.id} projectId={tab.projectId} label={terminalLabel(tab)} visible={visible} focus={visible && !overlay}/>
+        return <TerminalPane key={tab.id} projectId={tab.projectId} label={terminalLabel(tab)} visible={visible}
+          focus={visible && !overlay} focusRequest={terminalFocus} run={tab.run}
+          onFinished={() => setTerminals(old => old.map(item => item.id === tab.id ? { ...item, finished: true } : item))}/>
       })}</Suspense>
     </main>
 

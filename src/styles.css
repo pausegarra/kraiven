@@ -770,3 +770,60 @@ summary::-webkit-details-marker { display: none }
 .standalone-list { padding-inline: 6px 2px }
 .welcome-actions { display: flex; justify-content: center; flex-wrap: wrap; gap: 8px; margin-top: 20px }
 .welcome-actions .primary-button { margin-top: 0 }
+
+.quick-commands { display: flex; flex: none; align-items: center }
+.quick-commands > button { padding-inline: 5px }
+.quick-commands > .quick-command-play { color: var(--accent) }
+.quick-command-picker {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  width: min(320px, calc(100vw - 16px));
+  max-height: min(440px, calc(100vh - 16px));
+  overflow: auto;
+  padding: 5px;
+  border: 1px solid var(--line-strong);
+  border-radius: 9px;
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: 0 8px 26px #0005;
+}
+.quick-command-row { display: flex; align-items: center; gap: 2px }
+.quick-command-picker button { min-height: 32px; border: 0; border-radius: 5px }
+.quick-command-row .quick-command-run { flex: 1; text-align: left; min-width: 0; padding-block: 5px }
+.quick-command-run svg { flex: none; color: var(--accent) }
+.quick-command-row .quick-command-run > span { display: grid; max-width: none }
+.quick-command-run strong, .quick-command-run small { overflow: hidden; text-overflow: ellipsis }
+.quick-command-run small { color: var(--muted) }
+.quick-command-add { width: 100%; margin-top: 2px }
+
+.quick-command-editor {
+  width: min(440px, calc(100vw - 32px));
+  padding: 20px;
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  background: var(--panel);
+  color: var(--text);
+}
+.quick-command-editor::backdrop { background: #0007 }
+.quick-command-editor form, .quick-command-editor label { display: grid }
+.quick-command-editor form { gap: 14px }
+.quick-command-editor h2 { margin: 0; font-size: 18px }
+.quick-command-editor label { gap: 5px; font-weight: 600 }
+.quick-command-editor input, .quick-command-editor select, .quick-command-editor textarea {
+  width: 100%;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  padding: 7px 9px;
+  background: var(--control);
+  color: var(--text);
+  font: inherit;
+  font-weight: 400;
+}
+.quick-command-editor textarea { resize: vertical; font-family: var(--mono) }
+.quick-command-editor small { color: var(--muted); font-weight: 400 }
+.quick-command-error { color: var(--error) }
+.quick-command-actions { display: flex; justify-content: flex-end; gap: 8px }
+.work-tabs .quick-command-actions button { min-height: 34px; border: 1px solid var(--line-strong) }
+.work-tabs .quick-command-actions .secondary-button { background: var(--control); color: var(--text) }
+.work-tabs .quick-command-actions .primary-button { background: var(--accent); color: var(--accent-ink); border-color: var(--accent) }

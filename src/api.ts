@@ -175,9 +175,10 @@ export const saveFile = (projectId: string | null, path: string, original: strin
   invoke<void>('save_file', { projectId, path, original, content })
 export const gitChanges = (projectId: string | null) => invoke<Changes>('git_changes', { projectId })
 export const gitDiff = (projectId: string | null, path: string) => invoke<Diff>('git_diff', { projectId, path })
-export const startTerminal = (projectId: string, cols: number, rows: number) =>
-  invoke<string>('start_terminal', { projectId, cols, rows })
+export const startTerminal = (projectId: string, cols: number, rows: number, run?: { command: string; directory: string }) =>
+  invoke<string>('start_terminal', { projectId, cols, rows, run })
 export const readTerminal = (id: string) => invoke<ArrayBuffer>('read_terminal', { id })
+export const terminalExit = (id: string) => invoke<{ code: number; signal: string | null }>('terminal_exit', { id })
 export const writeTerminal = (id: string, data: Uint8Array) =>
   invoke<void>('write_terminal', { id, data: Array.from(data) })
 export const resizeTerminal = (id: string, cols: number, rows: number) =>
