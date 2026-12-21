@@ -4,11 +4,11 @@
 
 ## Platform
 
-web
+macOS
 
 ## Stack
 
-App de escritorio con Tauri, backend Rust y frontend React con TypeScript. Primera validación en macOS.
+App nativa de macOS con interfaz GPUI y núcleo Rust.
 
 ## Users
 

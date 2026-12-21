@@ -1,23 +1,27 @@
 # Kraiven
 
-A local desktop app for working with Codex across multiple projects and ChatGPT accounts.
+A native macOS workspace for working with Codex across local projects and ChatGPT accounts. The desktop interface uses Rust and GPUI.
 
 ## Development on macOS
 
-Requires Node.js 22.12 or later, Rust, Git, the Xcode Command Line Tools, and the Codex CLI. The protocol was verified with Codex CLI 0.177.4.
+Install Rust 1.95 or later, the Xcode Command Line Tools, Git, and the Codex CLI. The app builds its Metal shaders at runtime.
 
 ```sh
-npm ci
-npm run tauri dev
+cargo run --locked
+cargo test --workspace --locked
 ```
 
-Build the local app with Tauri.
+Set `KRAIVEN_DATA_DIR` to an absolute directory to develop against a separate workspace.
+
+## macOS installer
 
 ```sh
-npm run tauri build -- --bundles app
+./scripts/bundle-macos.sh
 ```
 
-The app bundle is written to `src-tauri/target/release/bundle/macos/Kraiven.app`.
+The script generates `target/release/bundle/macos/Kraiven.app` and verifies the new installer under `target/release/bundle/dmg/`. `npm run bundle` runs the same script. The previous `npm run tauri build -- --bundles app,dmg` command remains as an npm alias that runs this script and copies the verified DMG to the previous output path.
+
+Quit the previous copy of Kraiven before replacing it from the DMG. Run one installed copy per workspace. The older app cannot coordinate concurrent writes with GPUI. The GPUI app reuses the workspace and account directories under `~/Library/Application Support/dev.kraiven.desktop` and imports the prior window state and user preferences on its first launch.
 
 ## Usage
 
@@ -43,10 +47,3 @@ Right-click a project, chat, file, or folder for more options. With the keyboard
 The **Permissions** picker saves a global preference for future turns in all chats, including after restarting Kraiven. **Ask for approval** sends approval requests to you. **Approve for me** sends them to Codex's automatic reviewer. **Full access** expands access to files and system commands and requires confirmation when enabled.
 
 Each profile has its own local Codex folder. Kraiven links each conversation to its project and profile. Before saving an open file, the editor checks whether the version on disk has changed.
-
-## Verification
-
-```sh
-npm run build
-cargo test --manifest-path src-tauri/Cargo.toml --locked
-```
