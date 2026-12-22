@@ -1,4 +1,4 @@
-use crate::store::{message, Result};
+use crate::store::{message, FileLock, Result};
 use std::collections::HashSet;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
@@ -119,7 +119,7 @@ fn same_file(a: &Path, b: &Path) -> Result<bool> {
     Ok(left.is_file() && right.is_file() && left.dev() == right.dev() && left.ino() == right.ino())
 }
 
-fn coordinate(folder: &Path) -> Result<fs::File> {
+fn coordinate(folder: &Path) -> Result<FileLock> {
     use std::os::unix::fs::OpenOptionsExt;
     let file = fs::OpenOptions::new()
         .read(true)
@@ -135,7 +135,7 @@ fn coordinate(folder: &Path) -> Result<fs::File> {
             folder.display()
         )
     })?;
-    Ok(file)
+    Ok(FileLock(file))
 }
 
 // Link before unlinking so a retry can recognize partially migrated files by inode.

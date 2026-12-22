@@ -90,10 +90,20 @@ pub struct Data {
     pub permission_mode: PermissionMode,
 }
 
+pub(crate) struct FileLock(pub(crate) File);
+
+impl Drop for FileLock {
+    fn drop(&mut self) {
+        // A concurrently spawned child can briefly inherit the descriptor
+        // before exec. Release the lock even while that copy is open.
+        let _ = self.0.unlock();
+    }
+}
+
 pub struct Store {
     root: PathBuf,
     data: Mutex<Data>,
-    _lock: File,
+    _lock: FileLock,
     pub(crate) history_home: PathBuf,
     history_lock: Mutex<()>,
 }
@@ -248,7 +258,7 @@ impl Store {
     }
 }
 
-fn lock_workspace(root: &Path) -> Result<File> {
+fn lock_workspace(root: &Path) -> Result<FileLock> {
     let mut options = OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
     #[cfg(unix)]
@@ -261,7 +271,7 @@ fn lock_workspace(root: &Path) -> Result<File> {
         TryLockError::WouldBlock => "Kraiven is already using this workspace.".into(),
         TryLockError::Error(error) => message(error),
     })?;
-    Ok(file)
+    Ok(FileLock(file))
 }
 
 fn private_dir(path: &Path) -> Result<()> {
@@ -353,11 +363,13 @@ mod tests {
     fn workspace_lock_is_exclusive_until_the_store_closes() {
         let directory = tempfile::tempdir().unwrap();
         let store = Store::open(directory.path().into()).unwrap();
+        let inherited = store._lock.0.try_clone().unwrap();
         assert_eq!(
             Store::open(directory.path().into()).err().as_deref(),
             Some("Kraiven is already using this workspace.")
         );
         drop(store);
         assert!(Store::open(directory.path().into()).is_ok());
+        drop(inherited);
     }
 }
