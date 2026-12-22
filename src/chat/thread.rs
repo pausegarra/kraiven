@@ -4,8 +4,9 @@ use std::{
 };
 
 use serde_json::{Value, json};
+use uuid::Uuid;
 
-use super::Message;
+use super::{Message, queue::QueueEdit};
 
 #[derive(Default)]
 pub(super) struct Thread {
@@ -13,6 +14,8 @@ pub(super) struct Thread {
     pub queued: Option<Value>,
     pub follow_ups: VecDeque<Message>,
     pub queue_paused: bool,
+    pub queue_edit: Option<QueueEdit>,
+    pub sending_follow_up: Option<Uuid>,
     pub stop: StopState,
     pub active: Option<String>,
     pub approvals: Vec<Value>,
@@ -156,6 +159,30 @@ impl Turn {
 }
 
 impl Thread {
+    pub fn follow_up_index(&self, id: Uuid) -> Option<usize> {
+        self.follow_ups.iter().position(|message| message.id == id)
+    }
+
+    pub fn move_follow_up(&mut self, id: Uuid, offset: isize) {
+        if let Some(index) = self.follow_up_index(id)
+            && let Some(target) = index.checked_add_signed(offset)
+            && let Some(neighbor) = self.follow_ups.get(target)
+            && self.sending_follow_up != Some(id)
+            && self.sending_follow_up != Some(neighbor.id)
+        {
+            self.follow_ups.swap(index, target);
+        }
+    }
+
+    pub fn remove_follow_up(&mut self, id: Uuid) {
+        if let Some(index) = self.follow_up_index(id) {
+            self.follow_ups.remove(index);
+            if self.follow_ups.is_empty() {
+                self.queue_paused = false;
+            }
+        }
+    }
+
     fn turn(&mut self, id: &str) -> &mut Turn {
         let index = self
             .turns
@@ -403,6 +430,7 @@ mod tests {
 
     fn enqueue(thread: &mut Thread, text: &str) {
         thread.follow_ups.push_back(Message {
+            id: Uuid::new_v4(),
             text: text.into(),
             attachments: Vec::new(),
             skills: Vec::new(),
@@ -451,5 +479,28 @@ mod tests {
         assert!(thread.active.is_none());
         assert!(!thread.queue_paused);
         assert_eq!(thread.follow_ups.pop_front().unwrap().text, "follow-up");
+    }
+
+    #[test]
+    fn moves_and_removes_queued_messages_by_id() {
+        let mut thread = Thread::default();
+        enqueue(&mut thread, "first");
+        enqueue(&mut thread, "second");
+        enqueue(&mut thread, "third");
+        let first = thread.follow_ups[0].id;
+        let second = thread.follow_ups[1].id;
+        let third = thread.follow_ups[2].id;
+        thread.queue_paused = true;
+        thread.move_follow_up(third, -1);
+        assert_eq!(thread.follow_ups[1].id, third);
+        thread.sending_follow_up = Some(third);
+        thread.move_follow_up(first, 1);
+        assert_eq!(thread.follow_ups[0].id, first);
+        thread.remove_follow_up(second);
+        thread.remove_follow_up(third);
+        assert!(thread.queue_paused);
+        thread.remove_follow_up(first);
+        assert!(thread.follow_ups.is_empty());
+        assert!(!thread.queue_paused);
     }
 }
