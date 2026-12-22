@@ -1359,7 +1359,8 @@ impl Codex {
                             .ok_or_else(|| "Wait for the chat to finish before rewinding.".into())
                     })
                     .collect::<Result<_>>()?;
-                let plan = rewind::Rewind::prepare(&store.rewind_dir()?, &cwd, &chat_id, &removed)?;
+                let storage = store.rewind_dir()?;
+                let plan = rewind::Rewind::prepare(&storage, &cwd, &chat_id, &removed)?;
                 plan.apply()?;
                 if let Err(error) = session.wire.request(
                     "thread/revert",
@@ -1381,6 +1382,9 @@ impl Codex {
                             }
                         });
                     }
+                }
+                if let Err(error) = rewind::discard(&storage, &chat_id, &removed) {
+                    eprintln!("Could not discard reverted checkpoints: {error}");
                 }
                 Ok(json!({ "removedTurnIds": removed, "paths": plan.paths().collect::<Vec<_>>() }))
             }
