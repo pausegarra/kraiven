@@ -182,6 +182,10 @@ pub(super) struct SuggestionState {
 }
 
 impl SuggestionState {
+    pub(super) fn is_open(&self) -> bool {
+        self.trigger.is_some()
+    }
+
     pub fn navigate(&mut self, direction: i32) -> bool {
         if self.trigger.is_none() || self.options.is_empty() {
             return false;
@@ -215,11 +219,11 @@ impl Conversation {
             || !input.selection().is_empty()
             || self.folder.is_none()
             || self.archived()
-            || self.busy()
         {
             None
         } else {
             trigger(input.value(), input.caret())
+                .filter(|trigger| trigger.kind != Kind::Command || !self.busy())
         };
         if self.suggestions.dismissed.is_some() && self.suggestions.dismissed != next {
             self.suggestions.dismissed = None;
@@ -655,7 +659,10 @@ impl Conversation {
             );
         }
 
-        let can_run = !self.busy() && !self.draft().is_some_and(|draft| draft.reading_images);
+        let sending = self.turn_running();
+        let stopping = self
+            .thread()
+            .is_some_and(|thread| thread.stop != StopState::Idle);
         let online = self.is_online();
         let attachments = self
             .draft()
@@ -664,8 +671,9 @@ impl Conversation {
         let reading = self.draft().is_some_and(|draft| draft.reading_images);
         let supports_images = self.permits_images();
         let has_input = !self.input.read(cx).value().trim().is_empty();
-        let can_send = can_run
-            && if command(self.input.read(cx).value()).is_some() {
+        let can_send = !reading
+            && (!self.is_pending() || sending)
+            && if !sending && command(self.input.read(cx).value()).is_some() {
                 true
             } else {
                 online
@@ -817,16 +825,27 @@ impl Conversation {
                 }
             }))
         });
-        let sending = self.thread().is_some_and(|thread| thread.active.is_some());
+        let can_steer = can_send
+            && !self.is_pending()
+            && !stopping
+            && self.thread().is_some_and(|thread| thread.active.is_some());
         let send = button_with_hover(
-            "chat-send",
-            if sending {
-                "Stop response"
+            if sending { "chat-stop" } else { "chat-send" },
+            if stopping {
+                "Stopping response"
+            } else if sending {
+                "Stop response (Esc)"
             } else {
                 "Send message"
             },
             icon(
-                if sending { "square" } else { "arrow-up" },
+                if stopping {
+                    "loader-circle"
+                } else if sending {
+                    "square"
+                } else {
+                    "arrow-up"
+                },
                 if sending { 15. } else { 19. },
                 if sending { TEXT } else { INK },
             ),
@@ -836,36 +855,27 @@ impl Conversation {
         .px_0()
         .flex_none()
         .bg(rgb(if sending { HOVER } else { ACCENT }));
-        let send = if sending {
-            send.on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
+        let send = if stopping {
+            send
+        } else if sending {
+            send.on_click(cx.listener(|this, _, _, cx| {
+                if let Some(id) = this.chat.clone() {
+                    this.stop_chat(&id, cx);
+                }
+            }))
         } else if can_send {
-            send.on_click(cx.listener(|this, _, _, cx| this.submit(cx)))
+            send.on_click(cx.listener(|this, _, _, cx| this.submit(false, cx)))
         } else {
             send.opacity(0.46)
         };
         let usage = self.thread().and_then(|thread| thread.usage);
-        let ratio = usage
-            .and_then(|usage| {
-                usage
-                    .limit
-                    .and_then(|limit| usage.used.saturating_mul(100).checked_div(limit))
-            })
-            .map(|percent| percent.min(100));
         let context_control = button(
             "chat-context",
-            ratio.map_or_else(
+            usage.and_then(ContextUsage::percentage).map_or_else(
                 || "Context usage".into(),
                 |percent| format!("Context usage, {percent}% used"),
             ),
-            div()
-                .size(px(14.))
-                .rounded_full()
-                .border_2()
-                .border_color(rgb(if ratio.is_some_and(|percent| percent > 0) {
-                    ACCENT
-                } else {
-                    0x6b8278
-                })),
+            context_ring(usage.and_then(ContextUsage::fraction).unwrap_or_default()),
         )
         .size(px(29.))
         .px_0()
@@ -877,6 +887,29 @@ impl Conversation {
             .flex_none()
             .gap(px(5.))
             .child(context_control)
+            .children(sending.then(|| {
+                let queue = button("chat-queue", "Queue message (Enter)", "Queue ↵").h(px(28.));
+                let steer = button(
+                    "chat-steer",
+                    "Steer active turn (Command-Enter)",
+                    "Steer ⌘↵",
+                )
+                .h(px(28.));
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(if can_send {
+                        queue.on_click(cx.listener(|this, _, _, cx| this.submit(false, cx)))
+                    } else {
+                        queue.opacity(0.52)
+                    })
+                    .child(if can_steer {
+                        steer.on_click(cx.listener(|this, _, _, cx| this.submit(true, cx)))
+                    } else {
+                        steer.opacity(0.52)
+                    })
+            }))
             .child(send);
         let input_focused = self.input.focus_handle(cx).is_focused(window);
         let mut editor = div()
@@ -1220,22 +1253,18 @@ impl Conversation {
                 )
                 .into_any_element(),
             Menu::Context => {
-                let detail = usage
-                    .map(|usage| {
-                        usage.limit.map_or_else(
-                            || format!("{} tokens used", compact_number(usage.used)),
-                            |limit| {
-                                format!(
-                                    "{} / {} tokens",
-                                    compact_number(usage.used),
-                                    compact_number(limit)
-                                )
-                            },
-                        )
-                    })
-                    .unwrap_or_else(|| {
-                        "A reading appears after Codex reports token usage for this chat.".into()
-                    });
+                let detail = usage.map_or_else(
+                    || "A reading appears after Codex reports token usage for this chat.".into(),
+                    |usage| {
+                        let used = compact_number(usage.used);
+                        match usage.limit.zip(usage.percentage()) {
+                            Some((limit, percent)) => {
+                                format!("{used} / {} tokens · {percent}%", compact_number(limit))
+                            }
+                            None => format!("{used} tokens used"),
+                        }
+                    },
+                );
                 popover
                     .p(px(10.))
                     .child(
@@ -1469,6 +1498,43 @@ impl Conversation {
                 .into_any_element(),
         )
     }
+}
+
+fn context_ring(fraction: f32) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            let outer_radius = bounds.size.width / 2.;
+            let width = px(2.);
+            window.paint_quad(quad(
+                bounds,
+                outer_radius,
+                transparent_black(),
+                width,
+                rgb(if fraction >= 1. { ACCENT } else { LINE_INPUT }),
+                BorderStyle::default(),
+            ));
+            if fraction <= 0. || fraction >= 1. {
+                return;
+            }
+            let center = bounds.center();
+            let radius = outer_radius - width / 2.;
+            let (sin, cos) = (fraction * std::f32::consts::TAU).sin_cos();
+            let mut arc = PathBuilder::stroke(width);
+            arc.move_to(center - point(px(0.), radius));
+            arc.arc_to(
+                point(radius, radius),
+                px(0.),
+                fraction > 0.5,
+                true,
+                center + point(radius * sin, -radius * cos),
+            );
+            if let Ok(path) = arc.build() {
+                window.paint_path(path, rgb(ACCENT));
+            }
+        },
+    )
+    .size(px(14.))
 }
 
 fn popover(id: &'static str) -> Stateful<Div> {

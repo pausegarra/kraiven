@@ -29,6 +29,7 @@ actions!(
         Cut,
         Copy,
         Return,
+        Steer,
         NewLine,
         Complete,
         Dismiss,
@@ -65,10 +66,12 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-up", DocumentStart, context),
         KeyBinding::new("cmd-down", DocumentEnd, context),
         KeyBinding::new("enter", Return, context),
+        KeyBinding::new("cmd-enter", Steer, Some("KraivenComposer")),
         KeyBinding::new("shift-enter", NewLine, context),
         KeyBinding::new("tab", Complete, Some("KraivenComposer")),
         KeyBinding::new("escape", Dismiss, Some("KraivenComposer")),
         KeyBinding::new("escape", Dismiss, Some("KraivenPicker")),
+        KeyBinding::new("escape", Dismiss, Some("KraivenChat")),
     ]);
 }
 
@@ -87,6 +90,7 @@ pub enum InputEvent {
     Changed,
     SelectionChanged,
     Submit,
+    Steer,
     Previous,
     Next,
     Complete,
@@ -661,6 +665,13 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::keyboard_return))
+            .on_action(cx.listener(|this, _: &Steer, _, cx| {
+                if this.marked.is_none() {
+                    cx.emit(InputEvent::Steer);
+                } else {
+                    cx.propagate();
+                }
+            }))
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::redo))
             .on_action(cx.listener(|this, _: &Cut, window, cx| {

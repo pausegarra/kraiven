@@ -25,7 +25,7 @@ use self::{
     composer::{Menu, SuggestionState, command, mentioned_skills},
     images::{Attachment, ImageInput},
     input::{InputEvent, InputMode, TextInput},
-    thread::{ContextUsage, Thread, string, values},
+    thread::{ContextUsage, StopState, Thread, string, values},
 };
 use crate::{prefs::Prefs, ui::*};
 
@@ -555,9 +555,10 @@ impl Conversation {
             InputEvent::SelectionChanged => self.update_suggestions(cx),
             InputEvent::Submit => {
                 if !self.apply_suggestion(false, cx) {
-                    self.submit(cx);
+                    self.submit(false, cx);
                 }
             }
+            InputEvent::Steer => self.submit(true, cx),
             InputEvent::Previous | InputEvent::Next => {
                 let direction = if matches!(event, InputEvent::Previous) {
                     -1
@@ -572,11 +573,7 @@ impl Conversation {
             InputEvent::Complete => {
                 self.apply_suggestion(true, cx);
             }
-            InputEvent::Dismiss => {
-                self.menu = None;
-                self.preview = None;
-                self.suggestions.dismiss();
-            }
+            InputEvent::Dismiss => self.dismiss_or_stop(cx),
             InputEvent::PasteImages(images) => self.add_images(
                 images.iter().cloned().map(ImageInput::Clipboard).collect(),
                 cx,
@@ -731,7 +728,8 @@ impl Conversation {
                     .filter(|chat| chat.account_id == account)
                 {
                     if let Some(thread) = self.threads.get_mut(&chat.id)
-                        && (thread.active.is_some() || !thread.approvals.is_empty())
+                        && (thread.active.is_some() || !thread.approvals.is_empty()
+                            || !thread.follow_ups.is_empty())
                     {
                         thread.disconnect();
                     }
@@ -776,6 +774,11 @@ impl Conversation {
             .or_default()
             .receive(&event);
         let active = self.chat.as_deref() == Some(id);
+        if method == "turn/started"
+            && self.threads[id].stop == StopState::WhenStarted
+        {
+            self.stop_chat(id, cx);
+        }
         if method == "turn/completed" {
             let turn = &params["turn"];
             let status = string(&turn["status"]);
@@ -788,6 +791,7 @@ impl Conversation {
                 self.unread.insert(id.to_owned());
                 self.save_unread();
             }
+            self.dispatch_follow_up(id, cx);
         }
         if method == "turn/completed"
             || (method == "item/completed" && params["item"]["type"] == "fileChange")
@@ -846,10 +850,11 @@ impl Conversation {
         cx.notify();
     }
 
-    fn submit(&mut self, cx: &mut Context<Self>) {
+    fn submit(&mut self, steer: bool, cx: &mut Context<Self>) {
+        let running = self.turn_running();
         if self.folder.is_none()
             || self.archived()
-            || self.busy()
+            || (self.is_pending() && (!running || steer))
             || self.draft().is_some_and(|draft| draft.reading_images)
         {
             return;
@@ -858,7 +863,7 @@ impl Conversation {
         let value = self
             .draft()
             .map_or(String::new(), |draft| draft.text.trim().to_owned());
-        if let Some((name, argument)) = command(&value) {
+        if !running && let Some((name, argument)) = command(&value) {
             self.run_command(name, argument, cx);
             return;
         }
@@ -872,7 +877,6 @@ impl Conversation {
                 .collect::<Vec<_>>()
         ))
         .unwrap_or_default();
-        let plan = draft.plan;
         if (value.is_empty() && attachments.is_empty())
             || !self.is_online()
             || (!attachments.is_empty() && !self.permits_images())
@@ -882,16 +886,41 @@ impl Conversation {
         }
         self.error = None;
         self.suggestions.dismiss();
-        self.start_operation(
-            key,
-            Operation::Send {
-                text: value,
-                attachments,
-                skills,
-                plan,
-            },
-            cx,
-        );
+        let message = Message {
+            text: self.drafts[&key].text.clone(),
+            attachments,
+            skills,
+            plan: self.drafts[&key].plan,
+        };
+        let target = if running {
+            if steer {
+                let Some(thread) = self
+                    .thread()
+                    .filter(|thread| thread.stop == StopState::Idle)
+                else {
+                    return;
+                };
+                let Some(turn_id) = &thread.active else {
+                    return;
+                };
+                SendTarget::Steer(turn_id.clone())
+            } else {
+                self.clear_submitted_draft(&key, &message, cx);
+                self.threads
+                    .get_mut(&key)
+                    .unwrap()
+                    .follow_ups
+                    .push_back(message);
+                if self.follow {
+                    self.timeline.scroll_to_bottom();
+                }
+                cx.notify();
+                return;
+            }
+        } else {
+            SendTarget::Start
+        };
+        self.start_operation(key, Operation::Send { message, target }, cx);
     }
 
     fn run_command(&mut self, name: &'static str, argument: String, cx: &mut Context<Self>) {
@@ -985,92 +1014,249 @@ impl Conversation {
         }
     }
 
-    fn start_operation(&mut self, key: String, operation: Operation, cx: &mut Context<Self>) {
-        let Some(account_id) = self.profile_id().map(str::to_owned) else {
+    fn turn_running(&self) -> bool {
+        self.thread()
+            .is_some_and(|thread| thread.active.is_some() || thread.queued.is_some())
+    }
+
+    fn clear_submitted_draft(&mut self, key: &str, message: &Message, cx: &mut Context<Self>) {
+        let draft = self.drafts.entry(key.to_owned()).or_default();
+        if draft.text == message.text {
+            draft.text.clear();
+        }
+        draft.attachments.retain(|attachment| {
+            !message
+                .attachments
+                .iter()
+                .any(|sent| sent.id == attachment.id)
+        });
+        if self.key() == key {
+            self.sync_input(cx);
+        }
+    }
+
+    fn dispatch_follow_up(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.pending.contains(id)
+            || !self.data.chats.iter().any(|chat| {
+                chat.id == id && !chat.archived && self.online.get(&chat.account_id) == Some(&true)
+            })
+        {
+            return;
+        }
+        let Some(thread) = self.threads.get_mut(id) else {
             return;
         };
+        if thread.active.is_some()
+            || thread.queued.is_some()
+            || thread.queue_paused
+            || thread.stop != StopState::Idle
+        {
+            return;
+        }
+        if let Some(message) = thread.follow_ups.pop_front() {
+            self.start_operation(
+                id.to_owned(),
+                Operation::Send {
+                    message,
+                    target: SendTarget::FollowUp,
+                },
+                cx,
+            );
+        }
+    }
+
+    fn start_operation(&mut self, key: String, operation: Operation, cx: &mut Context<Self>) {
+        let follow_up = matches!(
+            &operation,
+            Operation::Send {
+                target: SendTarget::FollowUp,
+                ..
+            }
+        );
+        let (existing, account_id, project_id, settings, explicit_settings) = if follow_up {
+            let chat = self.data.chats.iter().find(|chat| chat.id == key).unwrap();
+            (
+                Some(key.clone()),
+                chat.account_id.clone(),
+                chat.project_id.clone(),
+                chat.settings.clone(),
+                None,
+            )
+        } else {
+            let Some(account_id) = self.profile_id().map(str::to_owned) else {
+                return;
+            };
+            let settings = self.settings();
+            let explicit_settings =
+                self.model_settings
+                    .get(&self.model_key())
+                    .cloned()
+                    .or_else(|| {
+                        (self.chat.is_none()
+                            && (settings.model.is_some() || settings.effort.is_some()))
+                        .then(|| settings.clone())
+                    });
+            (
+                self.chat.clone(),
+                account_id,
+                self.project.clone(),
+                settings,
+                explicit_settings,
+            )
+        };
         let state = self.state.clone();
-        let existing = self.chat.clone();
-        let project_id = self.project.clone();
-        let settings = self.settings();
-        let explicit_settings = self
-            .model_settings
-            .get(&self.model_key())
-            .cloned()
-            .or_else(|| {
-                (existing.is_none() && (settings.model.is_some() || settings.effort.is_some()))
-                    .then(|| settings.clone())
-            });
         let submitted = self
             .draft()
             .map(|draft| draft.text.clone())
             .unwrap_or_default();
         let title = match &operation {
-            Operation::Send { text, .. } => text.clone(),
+            Operation::Send { message, .. } => message.text.trim().to_owned(),
             Operation::Command { .. } => "Code review".to_owned(),
         };
-        self.pending.insert(key.clone());
         let client_id = uuid::Uuid::new_v4().to_string();
+        self.pending.insert(key.clone());
         cx.emit(ConversationEvent::ActivityChanged);
         cx.notify();
         cx.spawn(async move |entity, cx| {
-            let id = match existing.clone() {
+            let created = existing.is_none();
+            let id = match existing {
                 Some(id) => id,
-                None => match codex_action(&state, Action::StartChat { account_id, project_id, text: title, model: settings.model.clone() }).await {
+                None => match codex_action(
+                    &state,
+                    Action::StartChat {
+                        account_id,
+                        project_id,
+                        text: title,
+                        model: settings.model.clone(),
+                    },
+                )
+                .await
+                {
                     Ok(value) => match value["id"].as_str() {
                         Some(id) => id.to_owned(),
                         None => {
-                            let _ = entity.update(cx, |this, cx| this.operation_failed(&key, "Codex did not return a chat.".into(), cx));
+                            let _ = entity.update(cx, |this, cx| {
+                                this.operation_failed(
+                                    &key,
+                                    "Codex did not return a chat.".into(),
+                                    cx,
+                                )
+                            });
                             return;
                         }
                     },
                     Err(error) => {
-                        let _ = entity.update(cx, |this, cx| this.operation_failed(&key, error, cx));
+                        let _ =
+                            entity.update(cx, |this, cx| this.operation_failed(&key, error, cx));
                         return;
                     }
-                }
+                },
             };
-            let mut queue_parts = Vec::new();
-            let mut recovery = None;
+            let mut starting_item = None;
+            let mut steer = false;
+            let mut message = None;
             let action = match operation {
-                Operation::Send { text, attachments, skills, plan } => {
-                    let (attachments, images) = cx.background_executor().spawn(async move {
-                        let images = attachments.iter().map(|attachment| (attachment.name.clone(), attachment.data_url())).collect::<Vec<_>>();
-                        (attachments, images)
-                    }).await;
-                    recovery = Some(attachments);
-                    if !text.is_empty() { queue_parts.push(json!({"type": "text", "text": text})); }
-                    queue_parts.extend(images.iter().map(|(name, url)| json!({"type": "image", "name": name, "url": url})));
-                    Action::Send { chat_id: id.clone(), text, images: images.into_iter().map(|(_, url)| url).collect(), skills, client_id: client_id.clone(), settings: explicit_settings, collaboration_mode: plan.map(|plan| if plan { CollaborationMode::Plan } else { CollaborationMode::Default }) }
+                Operation::Send {
+                    message: sent,
+                    target,
+                } => {
+                    let attachments = sent.attachments.clone();
+                    let images = cx
+                        .background_executor()
+                        .spawn(async move {
+                            attachments
+                                .iter()
+                                .map(|attachment| (attachment.name.clone(), attachment.data_url()))
+                                .collect::<Vec<_>>()
+                        })
+                        .await;
+                    let text = sent.text.trim().to_owned();
+                    let skills = sent.skills.clone();
+                    let plan = sent.plan;
+                    message = Some(sent);
+                    match target {
+                        SendTarget::Steer(turn_id) => {
+                            steer = true;
+                            Action::Steer {
+                                chat_id: id.clone(),
+                                turn_id,
+                                text,
+                                skills,
+                                images: images.into_iter().map(|(_, url)| url).collect(),
+                                client_id: client_id.clone(),
+                            }
+                        }
+                        SendTarget::Start | SendTarget::FollowUp => {
+                            let mut parts = Vec::new();
+                            if !text.is_empty() {
+                                parts.push(json!({"type": "text", "text": text}));
+                            }
+                            parts.extend(images.iter().map(
+                                |(name, url)| json!({"type": "image", "name": name, "url": url}),
+                            ));
+                            starting_item = Some(json!({
+                                "id": client_id, "clientId": client_id,
+                                "type": "userMessage", "content": parts,
+                            }));
+                            Action::Send {
+                                chat_id: id.clone(),
+                                text,
+                                skills,
+                                images: images.into_iter().map(|(_, url)| url).collect(),
+                                client_id: client_id.clone(),
+                                settings: explicit_settings,
+                                collaboration_mode: plan.map(|plan| {
+                                    if plan {
+                                        CollaborationMode::Plan
+                                    } else {
+                                        CollaborationMode::Default
+                                    }
+                                }),
+                            }
+                        }
+                    }
                 }
-                Operation::Command { command, argument } => Action::ThreadCommand { chat_id: id.clone(), command, argument, settings },
+                Operation::Command { command, argument } => Action::ThreadCommand {
+                    chat_id: id.clone(),
+                    command,
+                    argument,
+                    settings,
+                },
             };
-            let is_send = matches!(action, Action::Send { .. });
-            let created = existing.is_none();
-            if entity.update(cx, |this, cx| {
-                let thread = this.threads.entry(id.clone()).or_default();
-                if created { thread.loaded = true; }
-                if is_send {
-                    thread.error = None;
-                    thread.queued = Some(json!({"id": client_id, "clientId": client_id, "type": "userMessage", "content": queue_parts}));
-                }
-                if created {
-                    let draft = this.drafts.remove(&key).unwrap_or_default();
-                    this.drafts.insert(id.clone(), draft);
-                    this.pending.insert(id.clone());
-                    this.refresh(cx);
-                    cx.emit(ConversationEvent::WorkspaceChanged);
-                    if this.key() == key { cx.emit(ConversationEvent::ChatSelected(id.clone())); }
-                }
-                if is_send {
-                    let draft = this.drafts.entry(id.clone()).or_default();
-                    if draft.text == submitted { draft.text.clear(); }
-                    draft.attachments.clear();
-                    if this.chat.as_ref() == Some(&id) { this.sync_input(cx); }
-                }
-                if this.follow { this.timeline.scroll_to_bottom(); }
-                cx.notify();
-            }).is_err() { return; }
+            if entity
+                .update(cx, |this, cx| {
+                    let thread = this.threads.entry(id.clone()).or_default();
+                    if created {
+                        thread.loaded = true;
+                    }
+                    if let Some(item) = starting_item {
+                        thread.error = None;
+                        thread.queued = Some(item);
+                    }
+                    if created {
+                        let draft = this.drafts.remove(&key).unwrap_or_default();
+                        this.drafts.insert(id.clone(), draft);
+                        this.pending.insert(id.clone());
+                        this.refresh(cx);
+                        cx.emit(ConversationEvent::WorkspaceChanged);
+                        if this.key() == key {
+                            cx.emit(ConversationEvent::ChatSelected(id.clone()));
+                        }
+                    }
+                    if let Some(message) = &message
+                        && !follow_up
+                    {
+                        this.clear_submitted_draft(&id, message, cx);
+                    }
+                    if this.follow {
+                        this.timeline.scroll_to_bottom();
+                    }
+                    cx.notify();
+                })
+                .is_err()
+            {
+                return;
+            }
             let result = codex_action(&state, action).await;
             let _ = entity.update(cx, |this, cx| {
                 this.pending.remove(&key);
@@ -1078,37 +1264,85 @@ impl Conversation {
                 let thread = this.threads.entry(id.clone()).or_default();
                 match result {
                     Ok(value) => {
-                        if !value["turn"].is_null() && (thread.queued.is_some() || !is_send) { thread.start(&value["turn"]); }
-                        let draft = this.drafts.entry(id.clone()).or_default();
-                        if !is_send && draft.text == submitted { draft.text.clear(); }
-                        let remaining_mentions = mentioned_skills(&draft.text);
-                        draft.skill_paths.retain(|skill, _| remaining_mentions.contains(skill));
-                        if this.chat.as_ref() == Some(&id) { this.sync_input(cx); }
-                        this.model_settings.remove(&id);
-                        this.refresh(cx);
-                        if !value["chat"].is_null() {
-                            cx.emit(ConversationEvent::WorkspaceChanged);
-                            if let Some(fork) = value["chat"]["id"].as_str().filter(|fork| *fork != id) && this.chat.as_ref() == Some(&id) {
-                                cx.emit(ConversationEvent::ChatSelected(fork.to_owned()));
+                        if !value["turn"].is_null()
+                            && (thread.queued.is_some() || message.is_none())
+                        {
+                            thread.start(&value["turn"]);
+                        }
+                        if !follow_up && !steer {
+                            let draft = this.drafts.entry(id.clone()).or_default();
+                            if message.is_none() && draft.text == submitted {
+                                draft.text.clear();
+                            }
+                            let remaining_mentions = mentioned_skills(&draft.text);
+                            draft
+                                .skill_paths
+                                .retain(|skill, _| remaining_mentions.contains(skill));
+                            if this.chat.as_ref() == Some(&id) {
+                                this.sync_input(cx);
+                            }
+                            this.model_settings.remove(&id);
+                            this.refresh(cx);
+                            if !value["chat"].is_null() {
+                                cx.emit(ConversationEvent::WorkspaceChanged);
+                                if let Some(fork) =
+                                    value["chat"]["id"].as_str().filter(|fork| *fork != id)
+                                    && this.chat.as_ref() == Some(&id)
+                                {
+                                    cx.emit(ConversationEvent::ChatSelected(fork.to_owned()));
+                                }
+                            }
+                        }
+                        if this.threads[&id].stop == StopState::WhenStarted {
+                            this.stop_chat(&id, cx);
+                        }
+                        this.dispatch_follow_up(&id, cx);
+                    }
+                    Err(error) => {
+                        if thread
+                            .queued
+                            .as_ref()
+                            .is_some_and(|item| item["id"] == client_id.as_str())
+                        {
+                            thread.queued = None;
+                        }
+                        if thread.stop == StopState::WhenStarted {
+                            thread.stop = StopState::Idle;
+                        }
+                        thread.error = Some(error);
+                        if let Some(message) = message {
+                            if follow_up {
+                                thread.follow_ups.push_front(message);
+                                thread.queue_paused = true;
+                            } else {
+                                let draft = this.drafts.entry(id.clone()).or_default();
+                                if draft.text.is_empty() && draft.attachments.is_empty() {
+                                    draft.text = message.text;
+                                    draft.attachments = message.attachments;
+                                    draft.skill_paths.extend(
+                                        message.skills.into_iter().filter_map(|skill| {
+                                            skill.path.map(|path| (skill.name, path))
+                                        }),
+                                    );
+                                    if this.chat.as_ref() == Some(&id) {
+                                        this.sync_input(cx);
+                                    }
+                                } else {
+                                    thread.follow_ups.push_front(message);
+                                    thread.queue_paused = true;
+                                }
                             }
                         }
                     }
-                    Err(error) => {
-                        if thread.queued.as_ref().is_some_and(|item| item["id"] == client_id.as_str()) { thread.queued = None; }
-                        thread.error = Some(error);
-                        if let Some(attachments) = recovery {
-                            let draft = this.drafts.entry(id.clone()).or_default();
-                            if draft.text.is_empty() { draft.text = submitted; }
-                            if draft.attachments.is_empty() { draft.attachments = attachments; }
-                            if this.chat.as_ref() == Some(&id) { this.sync_input(cx); }
-                        }
-                    }
                 }
-                if this.follow { this.timeline.scroll_to_bottom(); }
+                if this.follow {
+                    this.timeline.scroll_to_bottom();
+                }
                 cx.emit(ConversationEvent::ActivityChanged);
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
     }
 
     fn operation_failed(&mut self, key: &str, error: String, cx: &mut Context<Self>) {
@@ -1119,17 +1353,54 @@ impl Conversation {
         cx.emit(ConversationEvent::ActivityChanged);
     }
 
-    fn stop(&mut self, cx: &mut Context<Self>) {
-        let Some(chat_id) = self.chat.clone() else {
+    fn dismiss_or_stop(&mut self, cx: &mut Context<Self>) {
+        if self.menu.take().is_some() || self.preview.take().is_some() || self.suggestions.is_open()
+        {
+            self.suggestions.dismiss();
+        } else if let Some(id) = self.chat.clone() {
+            self.stop_chat(&id, cx);
+        }
+        cx.notify();
+    }
+
+    fn stop_chat(&mut self, chat_id: &str, cx: &mut Context<Self>) {
+        let Some(thread) = self.threads.get_mut(chat_id) else {
             return;
         };
-        let Some(turn_id) = self.thread().and_then(|thread| thread.active.clone()) else {
+        if matches!(thread.stop, StopState::Requested(_)) {
+            return;
+        }
+        let Some(turn_id) = thread.active.clone() else {
+            if thread.queued.is_some() {
+                thread.stop = StopState::WhenStarted;
+                cx.notify();
+            }
             return;
         };
+        thread.stop = StopState::Requested(turn_id.clone());
+        let chat_id = chat_id.to_owned();
         let state = self.state.clone();
+        cx.notify();
         cx.spawn(async move |entity, cx| {
-            if let Err(error) = codex_action(&state, Action::Interrupt { chat_id, turn_id }).await {
-                let _ = entity.update(cx, |this, cx| this.report(error, cx));
+            let result = codex_action(
+                &state,
+                Action::Interrupt {
+                    chat_id: chat_id.clone(),
+                    turn_id: turn_id.clone(),
+                },
+            )
+            .await;
+            if let Err(error) = result {
+                let _ = entity.update(cx, |this, cx| {
+                    let Some(thread) = this.threads.get_mut(&chat_id) else {
+                        return;
+                    };
+                    if thread.stop == StopState::Requested(turn_id) {
+                        thread.stop = StopState::Idle;
+                        thread.error = Some(error);
+                        cx.notify();
+                    }
+                });
             }
         })
         .detach();
@@ -1171,12 +1442,23 @@ impl Conversation {
     }
 }
 
+struct Message {
+    text: String,
+    attachments: Vec<Attachment>,
+    skills: Vec<SkillMention>,
+    plan: Option<bool>,
+}
+
+enum SendTarget {
+    Start,
+    FollowUp,
+    Steer(String),
+}
+
 enum Operation {
     Send {
-        text: String,
-        attachments: Vec<Attachment>,
-        skills: Vec<SkillMention>,
-        plan: Option<bool>,
+        message: Message,
+        target: SendTarget,
     },
     Command {
         command: ThreadCommand,
@@ -1200,6 +1482,14 @@ impl Render for Conversation {
             .id("conversation")
             .relative()
             .track_focus(&self.focus)
+            .key_context("KraivenChat")
+            .on_action(cx.listener(|this, _: &input::Dismiss, window, cx| {
+                if !this.input.focus_handle(cx).is_focused(window)
+                    || !this.input.read(cx).is_composing()
+                {
+                    this.dismiss_or_stop(cx);
+                }
+            }))
             .role(gpui::accesskit::Role::Region)
             .aria_label("Codex chat")
             .flex()
