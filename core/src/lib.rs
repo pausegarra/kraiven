@@ -35,6 +35,9 @@ pub struct AppState {
 impl AppState {
     pub fn open(root: PathBuf) -> Result<Self> {
         let store = Store::open(root)?;
+        if let Err(error) = store.rewind_dir().and_then(|dir| rewind::maintain(&dir)) {
+            eprintln!("Could not compact file checkpoints: {error}");
+        }
         Ok(Self {
             store: Arc::new(store),
             codex: Arc::default(),
