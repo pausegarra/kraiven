@@ -136,20 +136,12 @@ struct SavedWindow {
     logical: bool,
 }
 
-pub fn usable_bounds(saved: WindowBounds, screens: impl Iterator<Item = Bounds<Pixels>>) -> bool {
-    let bounds = match saved {
-        WindowBounds::Windowed(bounds)
-        | WindowBounds::Maximized(bounds)
-        | WindowBounds::Fullscreen(bounds) => bounds,
-    };
-    screens.into_iter().any(|screen| {
-        let x = bounds.origin.x.max(screen.origin.x);
-        let y = bounds.origin.y.max(screen.origin.y);
-        let right = (bounds.origin.x + bounds.size.width).min(screen.origin.x + screen.size.width);
-        let bottom =
-            (bounds.origin.y + bounds.size.height).min(screen.origin.y + screen.size.height);
-        right - x > px(100.) && bottom - y > px(70.)
-    })
+pub fn usable_bounds(bounds: Bounds<Pixels>, screen: Bounds<Pixels>) -> bool {
+    let x = bounds.origin.x.max(screen.origin.x);
+    let y = bounds.origin.y.max(screen.origin.y);
+    let right = (bounds.origin.x + bounds.size.width).min(screen.origin.x + screen.size.width);
+    let bottom = (bounds.origin.y + bounds.size.height).min(screen.origin.y + screen.size.height);
+    right - x > px(100.) && bottom - y > px(70.)
 }
 
 fn load_legacy(website_data: &Path) -> anyhow::Result<BTreeMap<String, String>> {
