@@ -124,18 +124,52 @@ fn start(cx: &mut App) {
             .find(|display| display.uuid().ok() == Some(saved))
     });
     let display_id = display.as_ref().map(|display| display.id());
+    let display = display.or_else(|| cx.primary_display());
     let default = Bounds::centered(display_id, size(px(1330.), px(850.)), cx);
     let bounds = state
         .as_ref()
         .ok()
         .and_then(|(_, prefs)| prefs.window_bounds(primary_scale()))
-        .filter(|bounds| {
-            prefs::usable_bounds(*bounds, cx.displays().iter().map(|screen| screen.bounds()))
+        .map(|bounds| {
+            let Some(display) = &display else {
+                return bounds;
+            };
+            let area = display.visible_bounds();
+            let mut restored = bounds.get_bounds();
+            if matches!(bounds, WindowBounds::Maximized(_)) {
+                // Older versions could store an animation frame that AppKit already treats
+                // as zoomed. Start with a smaller frame so the native zoom expands it.
+                let max_windowed_size = area.size - size(px(20.), px(20.));
+                if restored.size.width >= max_windowed_size.width
+                    && restored.size.height >= max_windowed_size.height
+                {
+                    return WindowBounds::Maximized(Bounds::centered_at(
+                        area.center(),
+                        default.size.min(&(area.size - size(px(40.), px(40.)))),
+                    ));
+                }
+            }
+            // The position is relative to the monitor opening the window.
+            if !prefs::usable_bounds(restored, area) {
+                restored = Bounds::centered_at(area.center(), restored.size.min(&area.size));
+            }
+            match bounds {
+                WindowBounds::Windowed(_) => WindowBounds::Windowed(restored),
+                WindowBounds::Maximized(_) => WindowBounds::Maximized(restored),
+                WindowBounds::Fullscreen(_) => WindowBounds::Fullscreen(restored),
+            }
         })
         .unwrap_or(WindowBounds::Windowed(default));
     if let Ok((state, _)) = state.as_ref() {
         let state = state.clone();
-        cx.on_app_quit(move |_| {
+        cx.on_app_quit(move |cx| {
+            for window in cx.windows() {
+                let _ = window.update(cx, |_, window, cx| {
+                    if let Some(workspace) = window.root::<Workspace>().flatten() {
+                        workspace.update(cx, |ui, cx| ui.save_window(window, cx));
+                    }
+                });
+            }
             let state = state.clone();
             async move { state.shutdown() }
         })

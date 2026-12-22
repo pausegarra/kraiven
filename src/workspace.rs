@@ -9,7 +9,7 @@ use crate::{
     workbench::{FilePosition, WorkTabKind, Workbench},
 };
 use gpui::{
-    AnyElement, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement,
+    AnyElement, AppContext, Bounds, Context, Entity, FocusHandle, Focusable, InteractiveElement,
     IntoElement, MouseButton, MouseDownEvent, ParentElement, PathPromptOptions, Pixels, Point,
     PromptLevel, Render, SharedString, Stateful, StatefulInteractiveElement, Styled, Window,
     WindowBounds, accesskit::Role, actions, div, prelude::*, px, rgb,
@@ -113,7 +113,7 @@ pub struct Workspace {
     return_focus: Option<FocusHandle>,
     overlay_focus: Option<FocusHandle>,
     last_width: f32,
-    bounds: Option<WindowBounds>,
+    settled_windowed_bounds: Bounds<Pixels>,
     window_save: Option<gpui::Task<()>>,
     confirm_close: bool,
     pub(crate) conversation: Entity<Conversation>,
@@ -189,7 +189,7 @@ impl Workspace {
             },
         )
         .detach();
-        cx.observe_window_bounds(window, Self::window_resized)
+        cx.observe_window_bounds(window, Self::window_bounds_changed)
             .detach();
         let root = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
@@ -229,7 +229,7 @@ impl Workspace {
             context_focus: cx.focus_handle(),
             return_focus: None,
             overlay_focus: None,
-            bounds: prefs.window_bounds(crate::primary_scale()),
+            settled_windowed_bounds: window.window_bounds().get_bounds(),
             window_save: None,
             confirm_close: false,
             conversation,
@@ -239,7 +239,6 @@ impl Workspace {
         };
         this.init_settings(window, cx);
         this.sync_scope(window, cx);
-        this.bounds = Some(this.current_bounds(window));
         window.focus(&this.focus, cx);
         this
     }
@@ -254,9 +253,7 @@ impl Workspace {
             .chain(std::iter::once(None))
             .any(|scope| workbench.tabs(scope, cx).iter().any(|tab| tab.dirty));
         if !dirty {
-            let _ = self
-                .prefs
-                .save_window(self.current_bounds(window), display_id(window, cx));
+            self.save_window(window, cx);
             return true;
         }
         if self.confirm_close {
@@ -275,9 +272,7 @@ impl Workspace {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.confirm_close = false;
                 if accepted {
-                    let _ = this
-                        .prefs
-                        .save_window(this.current_bounds(window), display_id(window, cx));
+                    this.save_window(window, cx);
                     window.remove_window();
                 }
             });
@@ -286,41 +281,52 @@ impl Workspace {
         false
     }
 
-    fn current_bounds(&self, window: &Window) -> WindowBounds {
-        let bounds = window.window_bounds();
-        match bounds {
-            WindowBounds::Windowed(current) if window.is_maximized() => {
-                let restored = match self.bounds {
-                    Some(WindowBounds::Windowed(previous) | WindowBounds::Maximized(previous)) => {
-                        previous
-                    }
-                    _ => current,
-                };
-                WindowBounds::Maximized(restored)
+    pub(crate) fn save_window(&mut self, window: &Window, cx: &gpui::App) {
+        let display = window.display(cx);
+        let bounds = match window.window_bounds() {
+            // GPUI detects maximization by size alone. A window dragged away from
+            // the maximized position can still have the same size as the work area.
+            WindowBounds::Windowed(bounds)
+                if window.is_maximized()
+                    && display.as_ref().is_some_and(|display| {
+                        let origin = display.visible_bounds().origin;
+                        (bounds.origin.x - origin.x).abs() <= px(1.)
+                            && (bounds.origin.y - origin.y).abs() <= px(1.)
+                    }) =>
+            {
+                WindowBounds::Maximized(self.settled_windowed_bounds)
             }
-            _ => bounds,
+            WindowBounds::Windowed(bounds) => {
+                self.settled_windowed_bounds = bounds;
+                WindowBounds::Windowed(bounds)
+            }
+            bounds => bounds,
+        };
+        let display = display.and_then(|display| display.uuid().ok());
+        if let Err(error) = self.prefs.save_window(bounds, display) {
+            eprintln!("Could not save window bounds: {error}");
         }
     }
 
-    fn window_resized(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn window_bounds_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let width = f32::from(window.viewport_size().width);
         if self.last_width > 820. && width <= 820. {
             self.show_projects = false;
         }
         self.last_width = width;
-        let bounds = self.current_bounds(window);
-        if self.bounds != Some(bounds) {
-            self.bounds = Some(bounds);
-            let timer = cx.background_executor().timer(Duration::from_millis(250));
-            let prefs = self.prefs.clone();
-            let display = display_id(window, cx);
-            self.window_save = Some(cx.spawn(async move |_, _| {
-                timer.await;
-                if let Err(error) = prefs.save_window(bounds, display) {
-                    eprintln!("Could not save window bounds: {error}");
-                }
-            }));
+        if let WindowBounds::Windowed(bounds) = window.window_bounds()
+            && bounds.size == self.settled_windowed_bounds.size
+        {
+            // A move with no resize must survive a zoom before the save timer fires.
+            self.settled_windowed_bounds.origin = bounds.origin;
         }
+        // AppKit reports the intermediate frames of a zoom as ordinary resizes.
+        // Keep the previous windowed bounds until the frame stops changing.
+        let timer = cx.background_executor().timer(Duration::from_millis(250));
+        self.window_save = Some(cx.spawn_in(window, async move |this, cx| {
+            timer.await;
+            let _ = this.update_in(cx, |this, window, cx| this.save_window(window, cx));
+        }));
         cx.notify();
     }
 
@@ -2488,10 +2494,6 @@ fn chat_menu(chat: &Chat) -> Vec<MenuEntry> {
             command: Command::ArchiveChat(chat.id.clone(), !chat.archived),
         },
     ]
-}
-
-fn display_id(window: &Window, cx: &gpui::App) -> Option<uuid::Uuid> {
-    window.display(cx).and_then(|display| display.uuid().ok())
 }
 
 fn drag_titlebar(event: &MouseDownEvent, window: &mut Window, _: &mut gpui::App) {
