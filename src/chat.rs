@@ -2,6 +2,7 @@ mod composer;
 mod images;
 pub mod input;
 mod markdown;
+mod queue;
 mod thread;
 mod timeline;
 
@@ -887,6 +888,7 @@ impl Conversation {
         self.error = None;
         self.suggestions.dismiss();
         let message = Message {
+            id: uuid::Uuid::new_v4(),
             text: self.drafts[&key].text.clone(),
             attachments,
             skills,
@@ -1049,6 +1051,7 @@ impl Conversation {
         if thread.active.is_some()
             || thread.queued.is_some()
             || thread.queue_paused
+            || thread.queue_edit.is_some()
             || thread.stop != StopState::Idle
         {
             return;
@@ -1066,6 +1069,13 @@ impl Conversation {
     }
 
     fn start_operation(&mut self, key: String, operation: Operation, cx: &mut Context<Self>) {
+        let queued_now = match &operation {
+            Operation::Send {
+                message,
+                target: SendTarget::QueuedNow(_),
+            } => Some(message.id),
+            _ => None,
+        };
         let follow_up = matches!(
             &operation,
             Operation::Send {
@@ -1115,6 +1125,12 @@ impl Conversation {
         };
         let client_id = uuid::Uuid::new_v4().to_string();
         self.pending.insert(key.clone());
+        if let Some(message_id) = queued_now
+            && let Some(thread) = self.threads.get_mut(&key)
+        {
+            thread.sending_follow_up = Some(message_id);
+            thread.error = None;
+        }
         cx.emit(ConversationEvent::ActivityChanged);
         cx.notify();
         cx.spawn(async move |entity, cx| {
@@ -1175,7 +1191,7 @@ impl Conversation {
                     let plan = sent.plan;
                     message = Some(sent);
                     match target {
-                        SendTarget::Steer(turn_id) => {
+                        SendTarget::Steer(turn_id) | SendTarget::QueuedNow(Some(turn_id)) => {
                             steer = true;
                             Action::Steer {
                                 chat_id: id.clone(),
@@ -1186,7 +1202,7 @@ impl Conversation {
                                 client_id: client_id.clone(),
                             }
                         }
-                        SendTarget::Start | SendTarget::FollowUp => {
+                        SendTarget::Start | SendTarget::FollowUp | SendTarget::QueuedNow(None) => {
                             let mut parts = Vec::new();
                             if !text.is_empty() {
                                 parts.push(json!({"type": "text", "text": text}));
@@ -1245,6 +1261,7 @@ impl Conversation {
                     }
                     if let Some(message) = &message
                         && !follow_up
+                        && queued_now.is_none()
                     {
                         this.clear_submitted_draft(&id, message, cx);
                     }
@@ -1262,8 +1279,14 @@ impl Conversation {
                 this.pending.remove(&key);
                 this.pending.remove(&id);
                 let thread = this.threads.entry(id.clone()).or_default();
+                if queued_now.is_some() {
+                    thread.sending_follow_up = None;
+                }
                 match result {
                     Ok(value) => {
+                        if let Some(message_id) = queued_now {
+                            thread.remove_follow_up(message_id);
+                        }
                         if !value["turn"].is_null()
                             && (thread.queued.is_some() || message.is_none())
                         {
@@ -1296,7 +1319,6 @@ impl Conversation {
                         if this.threads[&id].stop == StopState::WhenStarted {
                             this.stop_chat(&id, cx);
                         }
-                        this.dispatch_follow_up(&id, cx);
                     }
                     Err(error) => {
                         if thread
@@ -1310,7 +1332,9 @@ impl Conversation {
                             thread.stop = StopState::Idle;
                         }
                         thread.error = Some(error);
-                        if let Some(message) = message {
+                        if queued_now.is_some() {
+                            thread.queue_paused = true;
+                        } else if let Some(message) = message {
                             if follow_up {
                                 thread.follow_ups.push_front(message);
                                 thread.queue_paused = true;
@@ -1335,6 +1359,7 @@ impl Conversation {
                         }
                     }
                 }
+                this.dispatch_follow_up(&id, cx);
                 if this.follow {
                     this.timeline.scroll_to_bottom();
                 }
@@ -1442,7 +1467,9 @@ impl Conversation {
     }
 }
 
+#[derive(Clone)]
 struct Message {
+    id: uuid::Uuid,
     text: String,
     attachments: Vec<Attachment>,
     skills: Vec<SkillMention>,
@@ -1453,6 +1480,7 @@ enum SendTarget {
     Start,
     FollowUp,
     Steer(String),
+    QueuedNow(Option<String>),
 }
 
 enum Operation {
@@ -1484,9 +1512,12 @@ impl Render for Conversation {
             .track_focus(&self.focus)
             .key_context("KraivenChat")
             .on_action(cx.listener(|this, _: &input::Dismiss, window, cx| {
-                if !this.input.focus_handle(cx).is_focused(window)
-                    || !this.input.read(cx).is_composing()
-                {
+                let composing_prompt = this.input.focus_handle(cx).is_focused(window)
+                    && this.input.read(cx).is_composing();
+                let composing_queue_edit = this.thread()
+                    .and_then(|thread| thread.queue_edit.as_ref())
+                    .is_some_and(|edit| edit.is_composing(window, cx));
+                if !composing_prompt && !composing_queue_edit {
                     this.dismiss_or_stop(cx);
                 }
             }))

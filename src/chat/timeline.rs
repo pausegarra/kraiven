@@ -200,70 +200,7 @@ impl Conversation {
                     .child(status_row("loader-circle", "Starting Codex…"));
             }
             if !thread.follow_ups.is_empty() {
-                let label = if thread.queue_paused {
-                    "Queue paused"
-                } else {
-                    "Queued messages"
-                };
-                let resume = (thread.queue_paused
-                    && self.is_online()
-                    && !self.archived()
-                    && !self.is_pending())
-                .then(|| {
-                    button("resume-chat-queue", "Resume queue", "Resume queue")
-                        .h(px(26.))
-                        .text_color(rgb(ACCENT))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(id) = this.chat.clone()
-                                && let Some(thread) = this.threads.get_mut(&id)
-                            {
-                                thread.queue_paused = false;
-                                this.dispatch_follow_up(&id, cx);
-                                cx.notify();
-                            }
-                        }))
-                });
-                content = content.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.))
-                        .p(px(9.))
-                        .rounded(px(9.))
-                        .border_1()
-                        .border_color(rgb(LINE))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .text_color(rgb(MUTED))
-                                .child(label)
-                                .children(resume),
-                        )
-                        .children(thread.follow_ups.iter().map(|message| {
-                            let count = message.attachments.len();
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.))
-                                .children((count > 0).then(|| icon("paperclip", 13., MUTED)))
-                                .child(div().truncate().child(if message.text.trim().is_empty() {
-                                    format!(
-                                        "{count} attached {}",
-                                        if count == 1 { "image" } else { "images" }
-                                    )
-                                } else {
-                                    message
-                                        .text
-                                        .trim()
-                                        .lines()
-                                        .next()
-                                        .unwrap_or_default()
-                                        .to_owned()
-                                }))
-                        })),
-                );
+                content = content.child(self.render_queue(thread, cx));
             }
             area = area.child(content);
         }
