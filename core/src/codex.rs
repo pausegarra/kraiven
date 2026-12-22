@@ -76,6 +76,14 @@ pub enum Action {
         settings: Option<ModelSettings>,
         collaboration_mode: Option<CollaborationMode>,
     },
+    Steer {
+        chat_id: String,
+        turn_id: String,
+        text: String,
+        images: Vec<String>,
+        skills: Vec<SkillMention>,
+        client_id: String,
+    },
     Rewind {
         chat_id: String,
         turn_id: String,
@@ -107,7 +115,7 @@ pub enum CollaborationMode {
     Plan,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct SkillMention {
     pub name: String,
     pub path: Option<String>,
@@ -1358,9 +1366,33 @@ impl Codex {
                 }
                 Ok(json!({ "removedTurnIds": removed, "paths": plan.paths().collect::<Vec<_>>() }))
             }
+            Action::Steer {
+                chat_id,
+                turn_id,
+                text,
+                images,
+                skills,
+                client_id,
+            } => {
+                let chat = store.chat(&chat_id)?;
+                if chat.archived {
+                    return Err("Restore this chat before sending a message.".into());
+                }
+                let mut input = chat_images::turn_input(text, images)?;
+                let cwd = files::root(&store.workspace_dir(chat.project_id.as_deref())?)?;
+                let session = self.running_session(&chat.account_id)?;
+                input.extend(session.wire.skill_inputs(&cwd, skills)?);
+                session.wire.request(
+                    "turn/steer",
+                    json!({
+                        "threadId": chat_id, "expectedTurnId": turn_id,
+                        "clientUserMessageId": client_id, "input": input
+                    }),
+                )
+            }
             Action::Interrupt { chat_id, turn_id } => {
                 let chat = store.chat(&chat_id)?;
-                let session = self.session(app, store, &chat.account_id)?;
+                let session = self.running_session(&chat.account_id)?;
                 session.wire.request(
                     "turn/interrupt",
                     json!({ "threadId": chat_id, "turnId": turn_id }),
@@ -1377,6 +1409,16 @@ impl Codex {
                 Ok(Value::Null)
             }
         }
+    }
+
+    fn running_session(&self, account_id: &str) -> Result<Arc<Session>> {
+        self.sessions
+            .lock()
+            .unwrap()
+            .get(account_id)
+            .filter(|session| session.wire.alive.load(Ordering::Acquire))
+            .cloned()
+            .ok_or_else(|| "The Codex session is closed.".into())
     }
 }
 

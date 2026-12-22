@@ -1,11 +1,19 @@
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::{
+    collections::VecDeque,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use serde_json::{Value, json};
+
+use super::Message;
 
 #[derive(Default)]
 pub(super) struct Thread {
     pub turns: Vec<Turn>,
     pub queued: Option<Value>,
+    pub follow_ups: VecDeque<Message>,
+    pub queue_paused: bool,
+    pub stop: StopState,
     pub active: Option<String>,
     pub approvals: Vec<Value>,
     pub error: Option<String>,
@@ -13,6 +21,14 @@ pub(super) struct Thread {
     pub loading: bool,
     pub loaded: bool,
     pub usage: Option<ContextUsage>,
+}
+
+#[derive(Default, PartialEq, Eq)]
+pub(super) enum StopState {
+    #[default]
+    Idle,
+    WhenStarted,
+    Requested(String),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -29,6 +45,18 @@ pub(super) struct Turn {
 pub(super) struct ContextUsage {
     pub used: u64,
     pub limit: Option<u64>,
+}
+
+impl ContextUsage {
+    pub fn fraction(self) -> Option<f32> {
+        let limit = self.limit.filter(|limit| *limit > 0)?;
+        Some(self.used.min(limit) as f32 / limit as f32)
+    }
+
+    pub fn percentage(self) -> Option<u32> {
+        self.fraction()
+            .map(|fraction| (fraction * 100.).round() as u32)
+    }
 }
 
 pub(super) fn values(value: &Value) -> &[Value] {
@@ -207,6 +235,8 @@ impl Thread {
     }
 
     pub fn disconnect(&mut self) {
+        self.stop = StopState::Idle;
+        self.queue_paused = !self.follow_ups.is_empty();
         if let Some(id) = self.active.take() {
             let turn = self.turn(&id);
             turn.data["status"] = json!("interrupted");
@@ -248,7 +278,12 @@ impl Thread {
                     return;
                 };
                 let active = self.active.as_deref() == Some(id);
-                let queued = if active || self.active.is_none() {
+                let new_completion = !self
+                    .turns
+                    .iter()
+                    .any(|turn| turn.id() == id && turn.finished.is_some());
+                let finishing_start = new_completion && self.active.is_none();
+                let queued = if active || finishing_start {
                     self.queued.take()
                 } else {
                     None
@@ -258,6 +293,14 @@ impl Thread {
                 turn.finished = Some(now_ms());
                 if active {
                     self.active = None;
+                }
+                let stopping = matches!(&self.stop, StopState::Requested(turn_id) if turn_id == id)
+                    || (self.stop == StopState::WhenStarted && (active || finishing_start));
+                if stopping {
+                    self.stop = StopState::Idle;
+                }
+                if stopping || (active && incoming["status"] == "interrupted") {
+                    self.queue_paused = !self.follow_ups.is_empty();
                 }
                 self.approvals.retain(|approval| {
                     approval["params"]["turnId"]
@@ -330,5 +373,83 @@ impl Thread {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn context_fraction_represents_partial_and_full_usage() {
+        let usage = ContextUsage {
+            used: 118_000,
+            limit: Some(475_000),
+        };
+        assert_eq!(usage.fraction(), Some(118. / 475.));
+        assert_eq!(usage.percentage(), Some(25));
+        assert_eq!(ContextUsage { used: 0, ..usage }.fraction(), Some(0.));
+        assert_eq!(ContextUsage { used: 500_000, ..usage }.fraction(), Some(1.));
+        assert_eq!(ContextUsage { limit: None, ..usage }.fraction(), None);
+        assert_eq!(ContextUsage { limit: Some(0), ..usage }.fraction(), None);
+    }
+
+    fn complete(thread: &mut Thread, id: &str, status: &str) {
+        thread.receive(&json!({
+            "method": "turn/completed",
+            "params": {"turn": {"id": id, "status": status}},
+        }));
+    }
+
+    fn enqueue(thread: &mut Thread, text: &str) {
+        thread.follow_ups.push_back(Message {
+            text: text.into(),
+            attachments: Vec::new(),
+            skills: Vec::new(),
+            plan: None,
+        });
+    }
+
+    #[test]
+    fn stop_preserves_fifo_queue_even_when_the_turn_finishes_before_the_interrupt() {
+        let mut thread = Thread::default();
+        thread.start(&json!({"id": "turn-1", "status": "inProgress"}));
+        thread.stop = StopState::Requested("turn-1".into());
+        enqueue(&mut thread, "first");
+        enqueue(&mut thread, "second");
+        complete(&mut thread, "turn-1", "completed");
+        assert!(thread.active.is_none());
+        assert!(thread.stop == StopState::Idle);
+        assert!(thread.queue_paused);
+        assert_eq!(thread.follow_ups.pop_front().unwrap().text, "first");
+        assert_eq!(thread.follow_ups.pop_front().unwrap().text, "second");
+    }
+
+    #[test]
+    fn duplicate_completion_leaves_a_pending_stop_for_the_next_turn_in_place() {
+        let mut thread = Thread::default();
+        complete(&mut thread, "turn-1", "completed");
+        thread.queued = Some(json!({"id": "pending-message"}));
+        thread.stop = StopState::WhenStarted;
+        enqueue(&mut thread, "follow-up");
+        complete(&mut thread, "turn-1", "completed");
+        assert!(thread.stop == StopState::WhenStarted);
+        assert!(!thread.queue_paused);
+        assert!(thread.queued.is_some());
+        complete(&mut thread, "turn-2", "interrupted");
+        assert!(thread.stop == StopState::Idle);
+        assert!(thread.queue_paused);
+        assert_eq!(thread.turns[1].items[0]["id"], "pending-message");
+    }
+
+    #[test]
+    fn normal_completion_leaves_the_queue_ready_to_dispatch() {
+        let mut thread = Thread::default();
+        thread.start(&json!({"id": "turn-1", "status": "inProgress"}));
+        enqueue(&mut thread, "follow-up");
+        complete(&mut thread, "turn-1", "completed");
+        assert!(thread.active.is_none());
+        assert!(!thread.queue_paused);
+        assert_eq!(thread.follow_ups.pop_front().unwrap().text, "follow-up");
     }
 }
