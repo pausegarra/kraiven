@@ -4,11 +4,11 @@ use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File, Metadata};
 use std::io::{self, BufRead, BufReader};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::SystemTime;
 
-#[derive(Clone, Copy, Default, Deserialize, Serialize)]
+#[derive(Clone, Copy, Default, Deserialize, Serialize, Eq, PartialEq, Hash)]
 #[serde(default, rename_all(serialize = "camelCase"))]
 pub struct Tokens {
     pub total_tokens: u64,
@@ -127,6 +127,9 @@ enum RolloutEvent {
         root_turn_id: Option<String>,
     },
     TokenCount {
+        thread_id: Option<String>,
+        turn_id: Option<String>,
+        root_turn_id: Option<String>,
         info: Option<LegacyUsage>,
     },
     #[serde(other)]
@@ -135,16 +138,52 @@ enum RolloutEvent {
 
 #[derive(Deserialize)]
 struct LegacyUsage {
-    total_token_usage: Tokens,
-    last_token_usage: Tokens,
+    total_token_usage: Option<Tokens>,
+    last_token_usage: Option<Tokens>,
+}
+
+impl LegacyUsage {
+    fn advance(self, previous: &mut Tokens) -> Tokens {
+        let before = *previous;
+        let Some(current) = self.total_token_usage else {
+            // Keep the baseline in sync if only the latest sample is available.
+            let delta = self.last_token_usage.unwrap_or_default();
+            previous.add(delta);
+            return delta;
+        };
+        *previous = current;
+        if current.total_tokens == 0 || current.total_tokens == before.total_tokens {
+            Tokens::default()
+        } else if current.total_tokens < before.total_tokens
+            || current.input_tokens < before.input_tokens
+            || current.output_tokens < before.output_tokens
+        {
+            self.last_token_usage.unwrap_or(current)
+        } else {
+            current.since(before)
+        }
+    }
+}
+
+enum Identity {
+    Response(String),
+    Counter(Tokens),
+}
+
+struct Sample {
+    identity: Identity,
+    timestamp: String,
+    turn: Option<String>,
+    root: Option<String>,
+    model: Option<String>,
+    tokens: Tokens,
 }
 
 #[derive(Default)]
 struct Rollout {
     meta: Option<SessionMeta>,
-    start_day: Option<String>,
-    untracked: HashSet<String>,
-    daily: BTreeMap<(String, Option<String>), Tokens>,
+    start: String,
+    samples: Vec<Sample>,
 }
 
 type DailyTokens = BTreeMap<(String, Option<String>), Tokens>;
@@ -176,14 +215,11 @@ fn utc_day(timestamp: &str) -> Option<&str> {
     (1..=max_day).contains(&day).then_some(date)
 }
 
-fn read_rollout(path: &Path, turns: &HashSet<String>) -> io::Result<Rollout> {
+fn read_rollout(path: &Path) -> io::Result<Rollout> {
     let file = File::open(path)?;
     let mut reader = BufReader::new(file);
     let mut line = String::new();
     let mut rollout = Rollout::default();
-    let mut recorded_turns = HashSet::new();
-    let mut response_ids = HashSet::new();
-    let mut legacy: HashMap<Option<String>, DailyTokens> = HashMap::new();
     let mut legacy_total = Tokens::default();
     let mut context: Option<TurnContext> = None;
     let mut current_turn = None;
@@ -211,9 +247,9 @@ fn read_rollout(path: &Path, turns: &HashSet<String>) -> io::Result<Rollout> {
         let Ok(line) = serde_json::from_str::<RolloutLine>(&line) else {
             continue;
         };
-        let Some(day) = utc_day(&line.timestamp) else {
+        if utc_day(&line.timestamp).is_none() {
             continue;
-        };
+        }
 
         match line.entry {
             RolloutEntry::SessionMeta(meta) if rollout.meta.is_none() => {
@@ -225,7 +261,7 @@ fn read_rollout(path: &Path, turns: &HashSet<String>) -> io::Result<Rollout> {
                 {
                     break;
                 }
-                rollout.start_day = Some(day.into());
+                rollout.start = line.timestamp;
                 rollout.meta = Some(*meta);
             }
             RolloutEntry::TurnContext(turn) => {
@@ -240,8 +276,9 @@ fn read_rollout(path: &Path, turns: &HashSet<String>) -> io::Result<Rollout> {
                 root_turn_id,
             }) => {
                 root_turn = root_turn_id;
-                if turn_id.is_some() {
+                if turn_id.is_some() && current_turn != turn_id {
                     current_turn = turn_id;
+                    context = None;
                 }
             }
             RolloutEntry::TokenUsageRecord(record) => {
@@ -252,92 +289,167 @@ fn read_rollout(path: &Path, turns: &HashSet<String>) -> io::Result<Rollout> {
                 {
                     continue;
                 }
-                let owned = turns.contains(&record.turn_id)
-                    || record
-                        .root_turn_id
-                        .as_ref()
-                        .is_some_and(|id| turns.contains(id));
-                recorded_turns.insert(record.turn_id.clone());
-                if !owned {
-                    rollout.untracked.insert(record.turn_id);
-                    rollout.untracked.extend(record.root_turn_id);
-                    continue;
-                }
-                if record.usage.total_tokens > 0 && response_ids.insert(record.response_id) {
-                    let model = record
-                        .model
-                        .or_else(|| context.as_ref().and_then(|turn| turn.model.clone()));
-                    rollout
-                        .daily
-                        .entry((day.into(), model))
-                        .or_default()
-                        .add(record.usage);
+                if !record.response_id.is_empty() && record.usage.total_tokens > 0 {
+                    rollout.samples.push(Sample {
+                        identity: Identity::Response(record.response_id),
+                        timestamp: line.timestamp,
+                        turn: Some(record.turn_id),
+                        root: record.root_turn_id,
+                        model: record
+                            .model
+                            .or_else(|| context.as_ref().and_then(|turn| turn.model.clone())),
+                        tokens: record.usage,
+                    });
                 }
             }
-            RolloutEntry::EventMsg(RolloutEvent::TokenCount { info: Some(info) }) => {
-                let current = info.total_token_usage;
-                let delta = if current.total_tokens == 0 {
-                    Tokens::default()
-                } else if current.total_tokens < legacy_total.total_tokens {
-                    info.last_token_usage
-                } else {
-                    current.since(legacy_total)
-                };
-                legacy_total = current;
-                if delta.total_tokens == 0 {
-                    continue;
-                }
-                if !current_turn
-                    .iter()
-                    .chain(&root_turn)
-                    .any(|id| turns.contains(id))
+            RolloutEntry::EventMsg(RolloutEvent::TokenCount {
+                thread_id,
+                turn_id,
+                root_turn_id,
+                info: Some(info),
+            }) => {
+                let Some(meta) = &rollout.meta else { continue };
+                let fork = meta.forked_from_id.is_some();
+                let first = legacy_total.total_tokens == 0;
+                let last = info.last_token_usage;
+                let mut delta = info.advance(&mut legacy_total);
+                // Advance through copied counters even when they predate the fork.
+                if thread_id.as_ref().is_some_and(|id| id != &meta.id)
+                    || (fork && line.timestamp < rollout.start)
                 {
-                    rollout
-                        .untracked
-                        .extend(current_turn.iter().chain(&root_turn).cloned());
                     continue;
                 }
-                let model = context.as_ref().and_then(|turn| turn.model.clone());
-                legacy
-                    .entry(current_turn.clone())
-                    .or_default()
-                    .entry((day.into(), model))
-                    .or_default()
-                    .add(delta);
+                // A fork can open with a partially replayed total. Only the
+                // latest increment can belong to its first new response.
+                if fork && first {
+                    if let Some(last) = last.filter(|last| last.total_tokens < delta.total_tokens) {
+                        delta = last;
+                    }
+                }
+                if delta.total_tokens > 0 {
+                    let same_turn = turn_id.is_none() || turn_id == current_turn;
+                    rollout.samples.push(Sample {
+                        identity: Identity::Counter(legacy_total),
+                        timestamp: line.timestamp,
+                        root: root_turn_id.or_else(|| root_turn.clone().filter(|_| same_turn)),
+                        turn: turn_id.or_else(|| current_turn.clone()),
+                        model: context
+                            .as_ref()
+                            .filter(|_| same_turn)
+                            .and_then(|turn| turn.model.clone()),
+                        tokens: delta,
+                    });
+                }
             }
             _ => {}
-        }
-    }
-
-    // Copied fork history can contain the parent's legacy counters. Response records identify their owner.
-    if !rollout
-        .meta
-        .as_ref()
-        .is_some_and(|meta| meta.forked_from_id.is_some())
-    {
-        for (turn, days) in legacy {
-            if turn.as_ref().map_or(!recorded_turns.is_empty(), |turn| {
-                recorded_turns.contains(turn)
-            }) {
-                continue;
-            }
-            for (bucket, tokens) in days {
-                rollout.daily.entry(bucket).or_default().add(tokens);
-            }
         }
     }
     Ok(rollout)
 }
 
+type Threads<'a> = HashMap<&'a str, Vec<&'a Rollout>>;
+
+#[derive(Default)]
+struct ThreadUsage {
+    daily: DailyTokens,
+    untracked: bool,
+}
+
+fn thread_usage(
+    revisions: &[&Rollout],
+    turns: &HashSet<String>,
+    threads: &Threads<'_>,
+) -> ThreadUsage {
+    let mut usage = ThreadUsage::default();
+    let mut recorded = HashSet::new();
+    let mut responses = HashMap::new();
+    let mut counters = HashSet::new();
+    let mut inherited = HashSet::new();
+    for file in revisions {
+        if let Some(parent) = file.meta.as_ref().and_then(|m| m.forked_from_id.as_deref()) {
+            if let Some(history) = threads.get(parent) {
+                inherited.extend(
+                    history
+                        .iter()
+                        .flat_map(|r| &r.samples)
+                        .filter_map(|s| s.turn.as_deref()),
+                );
+            }
+        }
+        for sample in &file.samples {
+            if let Identity::Response(id) = &sample.identity {
+                recorded.extend(sample.turn.as_deref());
+                if !sample.owned(turns) {
+                    usage.untracked = true;
+                    continue;
+                }
+                // A replay can land in a different day/model bucket.
+                let original = responses.entry(id).or_insert(sample);
+                if sample.timestamp < original.timestamp
+                    || (sample.timestamp == original.timestamp
+                        && original.model.is_none()
+                        && sample.model.is_some())
+                {
+                    *original = sample;
+                }
+            }
+        }
+    }
+    for sample in responses.values() {
+        sample.add_to(&mut usage.daily);
+    }
+    for sample in revisions.iter().flat_map(|r| &r.samples) {
+        let Identity::Counter(total) = &sample.identity else {
+            continue;
+        };
+        if !sample.owned(turns) {
+            usage.untracked = true;
+            continue;
+        }
+        let turn = sample.turn.as_deref();
+        if turn.map_or(!recorded.is_empty(), |id| {
+            inherited.contains(id) || recorded.contains(id)
+        }) {
+            continue;
+        }
+        // Without response IDs, identical samples in copied prefixes share
+        // their original timestamp, turn, cumulative counters and increment.
+        if counters.insert((turn, &sample.timestamp, total, sample.tokens)) {
+            sample.add_to(&mut usage.daily);
+        }
+    }
+    usage
+}
+
+impl Sample {
+    fn owned(&self, turns: &HashSet<String>) -> bool {
+        self.turn
+            .iter()
+            .chain(&self.root)
+            .any(|id| turns.contains(id))
+    }
+
+    fn add_to(&self, daily: &mut DailyTokens) {
+        // Only timestamps validated by utc_day enter the cache.
+        daily
+            .entry((self.timestamp[..10].into(), self.model.clone()))
+            .or_default()
+            .add(self.tokens);
+    }
+}
+
+type FileId = (u64, u64);
+
 struct CachedRollout {
     length: u64,
-    modified: Option<SystemTime>,
+    changed: (i64, i64),
+    modified: (i64, i64),
     rollout: Rollout,
 }
 
 #[derive(Default)]
 pub struct UsageIndex {
-    files: Mutex<HashMap<PathBuf, CachedRollout>>,
+    files: Mutex<HashMap<FileId, CachedRollout>>,
 }
 
 #[derive(Clone, Serialize)]
@@ -383,61 +495,71 @@ impl UsageIndex {
             turns.extend(crate::history::turns(&profile)?);
         }
         let mut candidates = Vec::new();
+        let mut directories = HashSet::new();
         if !chat_map.is_empty() {
             for folder in crate::history::SESSION_DIRS {
                 find_rollouts(
                     &store.history_home.join(folder),
+                    &mut directories,
                     &mut candidates,
                     &mut report.unreadable,
                 );
             }
         }
 
+        // Stable path order also breaks ties between revisions with identical headers.
+        let mut ordered = Vec::new();
+        candidates.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         for (path, metadata) in &candidates {
-            present.insert(path.clone());
-            let modified = metadata.modified().ok();
-            if files.get(path).is_some_and(|cache| {
+            let id = (metadata.dev(), metadata.ino());
+            if !present.insert(id) {
+                continue;
+            }
+            ordered.push(id);
+            let changed = (metadata.ctime(), metadata.ctime_nsec());
+            let modified = (metadata.mtime(), metadata.mtime_nsec());
+            if files.get(&id).is_some_and(|cache| {
                 cache.length == metadata.len()
                     && cache.modified == modified
-                    && cache.rollout.untracked.is_disjoint(&turns)
+                    && cache.changed == changed
             }) {
                 continue;
             }
-            match read_rollout(path, &turns) {
+            match read_rollout(path) {
                 Ok(rollout) => {
                     files.insert(
-                        path.clone(),
+                        id,
                         CachedRollout {
                             length: metadata.len(),
+                            changed,
                             modified,
                             rollout,
                         },
                     );
                 }
                 Err(_) => {
-                    files.remove(path);
+                    files.remove(&id);
                     report.unreadable += 1;
                 }
             }
         }
+        files.retain(|id, _| present.contains(id));
 
-        let mut threads: HashMap<&str, &CachedRollout> = HashMap::new();
-        for (path, _) in &candidates {
-            if let Some(cache) = files.get(path) {
-                if let Some(meta) = &cache.rollout.meta {
-                    let entry = threads.entry(&meta.id).or_insert(cache);
-                    // Moving a session to the archive may briefly leave two copies.
-                    if (cache.length, cache.modified) > (entry.length, entry.modified) {
-                        *entry = cache;
-                    }
-                }
+        let mut threads = Threads::new();
+        for cache in ordered.iter().filter_map(|id| files.get(id)) {
+            if let Some(meta) = &cache.rollout.meta {
+                threads.entry(&meta.id).or_default().push(&cache.rollout);
             }
         }
-        for (&thread_id, cache) in &threads {
+        for revisions in threads.values_mut() {
+            revisions.sort_by_key(|r| &r.start);
+        }
+        for (&thread_id, revisions) in &threads {
             let Some(chat) = find_chat(thread_id, &threads, &chat_map) else {
                 continue;
             };
-            let meta = cache.rollout.meta.as_ref().unwrap();
+            let meta = revisions[0].meta.as_ref().unwrap();
+            let usage = thread_usage(revisions, &turns, &threads);
             let subagent = thread_id != chat.id;
             let row = |date: &str, model: Option<&str>, tokens| UsageRow {
                 date: date.into(),
@@ -451,16 +573,15 @@ impl UsageIndex {
                 model: model.map(str::to_owned),
                 tokens,
             };
-            for ((date, model), tokens) in &cache.rollout.daily {
+            for ((date, model), tokens) in &usage.daily {
                 report.rows.push(row(date, model.as_deref(), *tokens));
             }
-            if cache.rollout.daily.is_empty() && subagent && cache.rollout.untracked.is_empty() {
-                if let Some(day) = &cache.rollout.start_day {
-                    report.rows.push(row(day, None, Tokens::default()));
-                }
+            if usage.daily.is_empty() && subagent && !usage.untracked {
+                report
+                    .rows
+                    .push(row(&revisions[0].start[..10], None, Tokens::default()));
             }
         }
-        files.retain(|path, _| present.contains(path));
         report.rows.sort_by(|left, right| {
             left.date
                 .cmp(&right.date)
@@ -473,7 +594,7 @@ impl UsageIndex {
 
 fn find_chat<'a>(
     mut thread_id: &'a str,
-    threads: &HashMap<&str, &'a CachedRollout>,
+    threads: &Threads<'a>,
     chats: &HashMap<&str, &'a Chat>,
 ) -> Option<&'a Chat> {
     let mut visited = HashSet::new();
@@ -481,14 +602,23 @@ fn find_chat<'a>(
         if let Some(chat) = chats.get(thread_id) {
             return Some(chat);
         }
-        thread_id = threads.get(thread_id)?.rollout.meta.as_ref()?.parent()?;
+        thread_id = threads
+            .get(thread_id)?
+            .iter()
+            .find_map(|r| r.meta.as_ref()?.parent())?;
     }
     None
 }
 
-fn find_rollouts(path: &Path, candidates: &mut Vec<(PathBuf, Metadata)>, unreadable: &mut usize) {
-    match path.symlink_metadata() {
-        Ok(metadata) if metadata.is_dir() => {}
+fn find_rollouts(
+    path: &Path,
+    directories: &mut HashSet<FileId>,
+    candidates: &mut Vec<(PathBuf, Metadata)>,
+    unreadable: &mut usize,
+) {
+    match path.metadata() {
+        Ok(metadata)
+            if metadata.is_dir() && directories.insert((metadata.dev(), metadata.ino())) => {}
         Ok(_) => return,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return,
         Err(_) => {
@@ -509,13 +639,13 @@ fn find_rollouts(path: &Path, candidates: &mut Vec<(PathBuf, Metadata)>, unreada
             *unreadable += 1;
             continue;
         };
-        let Ok(metadata) = entry.metadata() else {
+        let path = entry.path();
+        let Ok(metadata) = fs::metadata(&path) else {
             *unreadable += 1;
             continue;
         };
-        let path = entry.path();
         if metadata.is_dir() {
-            find_rollouts(&path, candidates, unreadable);
+            find_rollouts(&path, directories, candidates, unreadable);
         } else if metadata.is_file()
             && path.extension().is_some_and(|ext| ext == "jsonl")
             && entry.file_name().to_string_lossy().starts_with("rollout-")
@@ -608,7 +738,12 @@ mod tests {
                 ),
             ],
         );
-        let parsed = read_rollout(&log, &HashSet::from(["old".into(), "new".into()])).unwrap();
+        let file = read_rollout(&log).unwrap();
+        let parsed = thread_usage(
+            &[&file],
+            &HashSet::from(["old".into(), "new".into()]),
+            &Threads::new(),
+        );
         assert_eq!(parsed.daily.len(), 2);
         let old = parsed
             .daily
@@ -771,6 +906,287 @@ mod tests {
                 .map(|row| row.tokens.total_tokens)
                 .sum::<u64>(),
             400
+        );
+    }
+
+    fn workspace() -> (tempfile::TempDir, Store, PathBuf) {
+        let folder = tempfile::tempdir().unwrap();
+        let store = Store::open(folder.path().into()).unwrap();
+        for (chat, project) in [("main", "a"), ("other", "b")] {
+            let id = uuid::Uuid::new_v4().to_string();
+            store
+                .update(|data| {
+                    data.accounts.push(Account {
+                        id: id.clone(),
+                        label: project.into(),
+                        email: None,
+                        user_id: None,
+                        workspace: None,
+                    });
+                    data.chats.push(Chat {
+                        id: chat.into(),
+                        project_id: Some(project.into()),
+                        account_id: id.clone(),
+                        title: chat.into(),
+                        archived: chat == "other",
+                        settings: Default::default(),
+                    });
+                    Ok(())
+                })
+                .unwrap();
+            let profile = store.profile_dir(&id).unwrap();
+            crate::history::record_turn(&profile, chat).unwrap();
+        }
+        let sessions = store.history_home.join("sessions");
+        (folder, store, sessions)
+    }
+
+    #[test]
+    fn unions_revisions_before_bucketing_and_refreshes_only_changed_files() {
+        let (_folder, store, sessions) = workspace();
+        let index = UsageIndex::default();
+        let first = "2026-01-01";
+        let last = "2026-01-02";
+        let meta = envelope(first, "session_meta", json!({"id":"main"}));
+        let shared = response(first, "main", "main", "shared", 50);
+        let original = sessions.join("rollout-main.jsonl");
+        append(
+            &original,
+            &[
+                meta.clone(),
+                shared.clone(),
+                shared.clone(),
+                response(first, "main", "main", "old", 100),
+            ],
+        );
+        let total = || {
+            index
+                .report(&store)
+                .unwrap()
+                .rows
+                .iter()
+                .map(|r| r.tokens.total_tokens)
+                .sum::<u64>()
+        };
+        assert_eq!(total(), 150);
+        let archived = store.history_home.join("archived_sessions");
+        fs::hard_link(&original, archived.join("rollout-hard.jsonl")).unwrap();
+        std::os::unix::fs::symlink(&original, sessions.join("rollout-link.jsonl")).unwrap();
+        let revision = archived.join("rollout-main_revision.jsonl");
+        let mut new = response(last, "main", "main", "new", 200);
+        new["payload"]["model"] = json!("next");
+        append(&revision, &[meta.clone(), shared.clone(), new.clone()]);
+        assert_eq!(total(), 350);
+        assert_eq!(index.files.lock().unwrap().len(), 2);
+        let third = sessions.join("rollout-main_third.jsonl");
+        append(
+            &third,
+            &[
+                meta.clone(),
+                shared,
+                new,
+                response(last, "main", "main", "third", 300),
+                response(last, "main", "external", "foreign", 900),
+            ],
+        );
+        append(
+            &archived.join("rollout-other.jsonl"),
+            &[
+                envelope(last, "session_meta", json!({"id":"other"})),
+                response(last, "other", "other", "fourth", 400),
+            ],
+        );
+        let report = index.report(&store).unwrap();
+        assert_eq!(report.rows.len(), 4);
+        let accounts = store.snapshot().accounts;
+        let buckets: Vec<_> = report
+            .rows
+            .iter()
+            .map(|r| {
+                let i = usize::from(r.chat_id == "other");
+                assert_eq!(r.account_id, accounts[i].id);
+                assert_eq!(r.project_id.as_ref().unwrap(), &accounts[i].label);
+                (
+                    r.date.as_str(),
+                    r.model.as_deref().unwrap(),
+                    r.tokens.total_tokens,
+                )
+            })
+            .collect();
+        assert_eq!(
+            buckets,
+            [
+                (first, "codex-test", 150),
+                (last, "codex-test", 300),
+                (last, "next", 200),
+                (last, "codex-test", 400)
+            ]
+        );
+        for _ in 0..3 {
+            assert_eq!(
+                serde_json::to_value(index.report(&store).unwrap()).unwrap(),
+                serde_json::to_value(&report).unwrap()
+            );
+        }
+        fs::remove_file(revision).unwrap();
+        assert_eq!(total(), 1050);
+        fs::write(&third, b"").unwrap();
+        assert_eq!(total(), 550);
+        append(
+            &third,
+            &[meta.clone(), response(last, "main", "main", "added", 100)],
+        );
+        assert_eq!(total(), 650);
+        let replacement = sessions.join("replacement");
+        append(
+            &replacement,
+            &[meta, response(last, "main", "main", "added", 200)],
+        );
+        fs::rename(replacement, third).unwrap();
+        assert_eq!(total(), 750);
+    }
+
+    #[test]
+    fn keeps_original_response_context_through_symlinks_and_replays() {
+        let (folder, store, sessions) = workspace();
+        let day = "2026-01-01";
+        let later = "2026-01-02";
+        let target = folder.path().join("original.jsonl");
+        let mut original = response(day, "main", "main", "same", 100);
+        original["payload"]["model"] = Value::Null;
+        append(
+            &target,
+            &[
+                envelope(day, "session_meta", json!({"id":"main"})),
+                envelope(
+                    day,
+                    "turn_context",
+                    json!({"turn_id":"main","model":"original"}),
+                ),
+                original,
+            ],
+        );
+        std::os::unix::fs::symlink(&target, sessions.join("rollout-z.jsonl")).unwrap();
+        std::os::unix::fs::symlink(&sessions, sessions.join("cycle")).unwrap();
+        append(
+            &sessions.join("rollout-a.jsonl"),
+            &[
+                envelope(day, "session_meta", json!({"id":"main"})),
+                response(later, "main", "main", "same", 100),
+                response(later, "main", "outside", "external", 500),
+                response(later, "other", "main", "inherited", 200),
+            ],
+        );
+        let report = UsageIndex::default().report(&store).unwrap();
+        assert_eq!(report.unreadable, 0);
+        assert_eq!(report.rows.len(), 1);
+        let row = &report.rows[0];
+        assert_eq!(row.date, day);
+        assert_eq!(row.model.as_deref(), Some("original"));
+        assert_eq!(row.tokens.total_tokens, 100);
+    }
+
+    fn counter(day: &str, total: Option<u64>, last: Option<u64>) -> Value {
+        envelope(
+            day,
+            "event_msg",
+            json!({"type":"token_count","info":{
+                "total_token_usage":total.map(usage),"last_token_usage":last.map(usage)
+            }}),
+        )
+    }
+
+    #[test]
+    fn reconciles_legacy_prefixes_resets_and_modern_turns_across_files() {
+        let (_folder, store, sessions) = workspace();
+        let day = "2026-01-01";
+        let meta = envelope(day, "session_meta", json!({"id":"main"}));
+        let mut prefix = vec![
+            meta.clone(),
+            envelope(day, "turn_context", json!({"turn_id":"main","model":"old"})),
+            counter(day, Some(100), Some(100)),
+            counter(day, Some(100), Some(100)),
+            envelope(day, "event_msg", json!({"type":"token_count","info":null})),
+            counter(day, Some(140), None),
+        ];
+        let old = sessions.join("rollout-old.jsonl");
+        append(&old, &prefix);
+        append(&old, &[counter(day, Some(180), Some(40))]);
+        prefix.extend([
+            counter(day, Some(200), Some(60)),
+            counter(day, Some(50), Some(20)),
+            counter(day, None, Some(30)),
+            counter(day, Some(100), Some(20)),
+        ]);
+        append(&sessions.join("rollout-new.jsonl"), &prefix);
+        let index = UsageIndex::default();
+        let total = || {
+            index
+                .report(&store)
+                .unwrap()
+                .rows
+                .iter()
+                .map(|r| r.tokens.total_tokens)
+                .sum::<u64>()
+        };
+        assert_eq!(total(), 310);
+        let modern = sessions.join("rollout-modern.jsonl");
+        append(
+            &modern,
+            &[meta, response(day, "main", "main", "modern", 120)],
+        );
+        assert_eq!(total(), 120);
+        fs::remove_file(modern).unwrap();
+        assert_eq!(total(), 310);
+    }
+
+    #[test]
+    fn fork_rejects_parent_history_and_accepts_owned_root_turn() {
+        let (_folder, store, sessions) = workspace();
+        let day = "2026-01-01";
+        let mut owned = response(day, "other", "nested", "own", 70);
+        owned["payload"]["root_turn_id"] = json!("other");
+        append(
+            &sessions.join("rollout-main.jsonl"),
+            &[
+                envelope(day, "session_meta", json!({"id":"main"})),
+                envelope(day, "turn_context", json!({"turn_id":"main"})),
+                counter(day, Some(100), Some(100)),
+            ],
+        );
+        append(
+            &sessions.join("rollout-fork.jsonl"),
+            &[
+                envelope(
+                    day,
+                    "session_meta",
+                    json!({"id":"other","forked_from_id":"main"}),
+                ),
+                envelope(day, "turn_context", json!({"turn_id":"main"})),
+                counter(day, Some(100), Some(100)),
+                response(day, "main", "main", "copy", 100),
+                envelope(day, "turn_context", json!({"turn_id":"other"})),
+                counter(day, Some(160), Some(60)),
+                owned,
+            ],
+        );
+        let report = UsageIndex::default().report(&store).unwrap();
+        assert_eq!(
+            report
+                .rows
+                .iter()
+                .map(|r| r.tokens.total_tokens)
+                .collect::<Vec<_>>(),
+            [100, 60, 70]
+        );
+        assert_eq!(
+            report
+                .rows
+                .iter()
+                .filter(|row| row.chat_id == "other")
+                .map(|row| row.tokens.total_tokens)
+                .sum::<u64>(),
+            130
         );
     }
 }
