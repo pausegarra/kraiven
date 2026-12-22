@@ -90,10 +90,22 @@ pub struct Data {
     pub permission_mode: PermissionMode,
 }
 
+pub(crate) struct FileLock(pub(crate) File);
+
+impl Drop for FileLock {
+    fn drop(&mut self) {
+        // A concurrently spawned child can briefly inherit the descriptor
+        // before exec. Release the lock even while that copy is open.
+        let _ = self.0.unlock();
+    }
+}
+
 pub struct Store {
     root: PathBuf,
     data: Mutex<Data>,
-    _lock: File,
+    _lock: FileLock,
+    pub(crate) history_home: PathBuf,
+    history_lock: Mutex<()>,
 }
 
 impl Store {
@@ -106,7 +118,20 @@ impl Store {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Data::default(),
             Err(error) => return Err(message(error)),
         };
+        // Custom data directories (including test workspaces) stay self-contained.
+        let history_home = if crate::desktop::default_data_dir()
+            .and_then(|path| path.canonicalize().map_err(message))
+            .is_ok_and(|path| path == root)
+        {
+            dirs::home_dir()
+                .ok_or("Could not locate the Codex home.")?
+                .join(".codex")
+        } else {
+            root.join("codex-history")
+        };
         Ok(Self {
+            history_home,
+            history_lock: Mutex::new(()),
             root,
             data: Mutex::new(data),
             _lock: lock,
@@ -209,9 +234,14 @@ impl Store {
     }
 
     pub fn profile_dir(&self, id: &str) -> Result<PathBuf> {
+        let _guard = self.history_lock.lock().unwrap();
         let dir = self.profile_path(id)?;
         private_dir(dir.parent().unwrap())?;
         private_dir(&dir)?;
+        if dir.canonicalize().map_err(message)? != dir {
+            return Err("The Codex profile directory has moved.".into());
+        }
+        crate::history::prepare(&dir, &self.history_home)?;
         let config = dir.join("config.toml");
         match fs::OpenOptions::new()
             .write(true)
@@ -228,7 +258,7 @@ impl Store {
     }
 }
 
-fn lock_workspace(root: &Path) -> Result<File> {
+fn lock_workspace(root: &Path) -> Result<FileLock> {
     let mut options = OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
     #[cfg(unix)]
@@ -241,7 +271,7 @@ fn lock_workspace(root: &Path) -> Result<File> {
         TryLockError::WouldBlock => "Kraiven is already using this workspace.".into(),
         TryLockError::Error(error) => message(error),
     })?;
-    Ok(file)
+    Ok(FileLock(file))
 }
 
 fn private_dir(path: &Path) -> Result<()> {
@@ -333,11 +363,13 @@ mod tests {
     fn workspace_lock_is_exclusive_until_the_store_closes() {
         let directory = tempfile::tempdir().unwrap();
         let store = Store::open(directory.path().into()).unwrap();
+        let inherited = store._lock.0.try_clone().unwrap();
         assert_eq!(
             Store::open(directory.path().into()).err().as_deref(),
             Some("Kraiven is already using this workspace.")
         );
         drop(store);
         assert!(Store::open(directory.path().into()).is_ok());
+        drop(inherited);
     }
 }
