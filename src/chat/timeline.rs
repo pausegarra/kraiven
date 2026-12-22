@@ -225,12 +225,12 @@ impl Conversation {
             .w_full()
             .min_w_0()
             .gap(px(12.));
-        for (index, item) in turn
+        let opening_messages = turn
             .items
             .iter()
-            .filter(|item| item["type"] == "userMessage")
-            .enumerate()
-        {
+            .take_while(|item| item["type"] == "userMessage")
+            .count();
+        for (index, item) in turn.items.iter().take(opening_messages).enumerate() {
             content = content.child(self.user_message(
                 &format!("{id}-user-{index}"),
                 item,
@@ -254,29 +254,36 @@ impl Conversation {
                 && (item["phase"] == "final_answer"
                     || (item["phase"].is_null() && Some(index) == last_agent && !running))
         };
+        // Only defer final replies in the segment after the last user message.
+        // Earlier replies belong before the steer that followed them.
+        let last_user = turn
+            .items
+            .iter()
+            .rposition(|item| item["type"] == "userMessage");
+        let deferred_final = |(index, item)| {
+            last_user.is_none_or(|last| index > last) && final_answer((index, item))
+        };
         let latest_final = turn
             .items
             .iter()
             .enumerate()
-            .rfind(|(index, item)| final_answer((*index, *item)))
+            .rfind(|(index, item)| deferred_final((*index, *item)))
             .map(|(index, _)| index);
         let mut group = Vec::new();
         let mut final_items = Vec::new();
         let mut response_images = Vec::new();
         let mut group_index = 0;
-        for (index, item) in turn.items.iter().enumerate() {
+        for (index, item) in turn.items.iter().enumerate().skip(opening_messages) {
             let item_type = string(&item["type"]);
             let message = string(&item["text"]);
             if is_tool(item_type) {
                 group.push(item);
                 continue;
             }
-            if item_type == "userMessage"
-                || !(matches!(
-                    item_type,
-                    "agentMessage" | "plan" | "imageGeneration" | "imageView"
-                ))
-            {
+            if !matches!(
+                item_type,
+                "userMessage" | "agentMessage" | "plan" | "imageGeneration" | "imageView"
+            ) {
                 continue;
             }
             if !group.is_empty() {
@@ -287,11 +294,25 @@ impl Conversation {
             }
             let key = format!("{id}-{index}");
             match item_type {
+                "userMessage" => {
+                    content = content.child(self.user_message(
+                        &format!("{id}-user-{index}"),
+                        item,
+                        Some(id),
+                        rewind_block,
+                        cx,
+                    ));
+                }
                 "plan" | "agentMessage" if !message.is_empty() => {
-                    if final_answer((index, item)) {
+                    if deferred_final((index, item)) {
                         final_items.push((key, message));
                     } else {
-                        let block = self.render_markdown(&key, message, MUTED, cx);
+                        let color = if final_answer((index, item)) {
+                            TEXT
+                        } else {
+                            MUTED
+                        };
+                        let block = self.render_markdown(&key, message, color, cx);
                         let actions = (item_type == "agentMessage").then(|| {
                             self.message_actions(&key, message, None, None, None, false, cx)
                         });
