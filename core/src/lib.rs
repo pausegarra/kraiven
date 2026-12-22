@@ -1,6 +1,7 @@
 pub mod chat_images;
 pub mod codex;
 pub mod files;
+mod history;
 pub mod rewind;
 pub mod store;
 #[cfg(unix)]

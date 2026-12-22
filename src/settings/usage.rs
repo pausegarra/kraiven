@@ -218,7 +218,7 @@ impl Workspace {
             refresh.on_click(cx.listener(|ui, _, window, cx| ui.load_usage(window, cx)))
         };
         div().child(div().flex().flex_wrap().justify_between().gap(px(8.))
-            .child(heading("Usage", Some("Token usage from local Codex sessions. Dates are in UTC.".into())))
+            .child(heading("Usage", Some("Token usage from Kraiven chats and their subagents. Dates are in UTC.".into())))
             .child(refresh.mt(px(1.))))
             .child(self.usage_filters(source, cx))
             .when(range.is_err(), |el| el.child(usage_alert("Enter a start date and an end date in chronological order.")))

@@ -426,6 +426,13 @@ impl Wire {
                     {
                         checkpoint.turn = Some(turn.into());
                     }
+                    if let Err(error) = context
+                        .store
+                        .profile_path(profile)
+                        .and_then(|home| crate::history::record_turn(&home, turn))
+                    {
+                        eprintln!("Could not record Kraiven turn for usage: {error}");
+                    }
                     self.active
                         .lock()
                         .unwrap()
@@ -660,7 +667,10 @@ impl Session {
         if let Ok(path) = std::env::join_paths(paths) {
             command.env("PATH", path);
         }
+        let sqlite_home = serde_json::to_string(&context.store.history_home).map_err(message)?;
         let mut child = command
+            .arg("-c")
+            .arg(format!("sqlite_home={sqlite_home}"))
             .args(["app-server", "--listen", "stdio://"])
             .current_dir(&home)
             .env("CODEX_HOME", &home)
@@ -720,6 +730,14 @@ impl Session {
             "capabilities": { "experimentalApi": true, "requestAttestation": false }
         }))?;
         session.wire.write(&json!({ "method": "initialized" }))?;
+        let index = session.wire.clone();
+        std::thread::spawn(move || {
+            crate::history::index_pending(&home, |id| {
+                index
+                    .request("thread/read", json!({ "threadId": id }))
+                    .is_ok_and(|response| response["thread"]["id"] == id)
+            });
+        });
         Ok(session)
     }
 

@@ -94,6 +94,8 @@ pub struct Store {
     root: PathBuf,
     data: Mutex<Data>,
     _lock: File,
+    pub(crate) history_home: PathBuf,
+    history_lock: Mutex<()>,
 }
 
 impl Store {
@@ -106,7 +108,20 @@ impl Store {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Data::default(),
             Err(error) => return Err(message(error)),
         };
+        // Custom data directories (including test workspaces) stay self-contained.
+        let history_home = if crate::desktop::default_data_dir()
+            .and_then(|path| path.canonicalize().map_err(message))
+            .is_ok_and(|path| path == root)
+        {
+            dirs::home_dir()
+                .ok_or("Could not locate the Codex home.")?
+                .join(".codex")
+        } else {
+            root.join("codex-history")
+        };
         Ok(Self {
+            history_home,
+            history_lock: Mutex::new(()),
             root,
             data: Mutex::new(data),
             _lock: lock,
@@ -209,9 +224,14 @@ impl Store {
     }
 
     pub fn profile_dir(&self, id: &str) -> Result<PathBuf> {
+        let _guard = self.history_lock.lock().unwrap();
         let dir = self.profile_path(id)?;
         private_dir(dir.parent().unwrap())?;
         private_dir(&dir)?;
+        if dir.canonicalize().map_err(message)? != dir {
+            return Err("The Codex profile directory has moved.".into());
+        }
+        crate::history::prepare(&dir, &self.history_home)?;
         let config = dir.join("config.toml");
         match fs::OpenOptions::new()
             .write(true)

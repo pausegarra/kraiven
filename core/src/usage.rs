@@ -69,6 +69,7 @@ struct SessionMeta {
     id: String,
     #[serde(default)]
     source: Value,
+    originator: Option<String>,
     parent_thread_id: Option<String>,
     agent_nickname: Option<String>,
     agent_role: Option<String>,
@@ -105,6 +106,7 @@ impl SessionMeta {
 struct ResponseUsage {
     thread_id: String,
     turn_id: String,
+    root_turn_id: Option<String>,
     response_id: String,
     model: Option<String>,
     usage: Tokens,
@@ -122,6 +124,7 @@ enum RolloutEvent {
     #[serde(alias = "turn_started")]
     TaskStarted {
         turn_id: Option<String>,
+        root_turn_id: Option<String>,
     },
     TokenCount {
         info: Option<LegacyUsage>,
@@ -140,6 +143,7 @@ struct LegacyUsage {
 struct Rollout {
     meta: Option<SessionMeta>,
     start_day: Option<String>,
+    untracked: HashSet<String>,
     daily: BTreeMap<(String, Option<String>), Tokens>,
 }
 
@@ -172,7 +176,7 @@ fn utc_day(timestamp: &str) -> Option<&str> {
     (1..=max_day).contains(&day).then_some(date)
 }
 
-fn read_rollout(path: &Path) -> io::Result<Rollout> {
+fn read_rollout(path: &Path, turns: &HashSet<String>) -> io::Result<Rollout> {
     let file = File::open(path)?;
     let mut reader = BufReader::new(file);
     let mut line = String::new();
@@ -183,6 +187,7 @@ fn read_rollout(path: &Path) -> io::Result<Rollout> {
     let mut legacy_total = Tokens::default();
     let mut context: Option<TurnContext> = None;
     let mut current_turn = None;
+    let mut root_turn = None;
 
     loop {
         line.clear();
@@ -212,16 +217,29 @@ fn read_rollout(path: &Path) -> io::Result<Rollout> {
 
         match line.entry {
             RolloutEntry::SessionMeta(meta) if rollout.meta.is_none() => {
+                // Stop at the header for other clients, before parsing their messages.
+                if meta
+                    .originator
+                    .as_deref()
+                    .is_some_and(|origin| origin != "kraiven")
+                {
+                    break;
+                }
                 rollout.start_day = Some(day.into());
                 rollout.meta = Some(*meta);
             }
             RolloutEntry::TurnContext(turn) => {
-                if turn.turn_id.is_some() {
+                if turn.turn_id.is_some() && turn.turn_id != current_turn {
+                    root_turn = None;
                     current_turn.clone_from(&turn.turn_id);
                 }
                 context = Some(turn);
             }
-            RolloutEntry::EventMsg(RolloutEvent::TaskStarted { turn_id }) => {
+            RolloutEntry::EventMsg(RolloutEvent::TaskStarted {
+                turn_id,
+                root_turn_id,
+            }) => {
+                root_turn = root_turn_id;
                 if turn_id.is_some() {
                     current_turn = turn_id;
                 }
@@ -234,7 +252,17 @@ fn read_rollout(path: &Path) -> io::Result<Rollout> {
                 {
                     continue;
                 }
-                recorded_turns.insert(record.turn_id);
+                let owned = turns.contains(&record.turn_id)
+                    || record
+                        .root_turn_id
+                        .as_ref()
+                        .is_some_and(|id| turns.contains(id));
+                recorded_turns.insert(record.turn_id.clone());
+                if !owned {
+                    rollout.untracked.insert(record.turn_id);
+                    rollout.untracked.extend(record.root_turn_id);
+                    continue;
+                }
                 if record.usage.total_tokens > 0 && response_ids.insert(record.response_id) {
                     let model = record
                         .model
@@ -256,15 +284,26 @@ fn read_rollout(path: &Path) -> io::Result<Rollout> {
                     current.since(legacy_total)
                 };
                 legacy_total = current;
-                if delta.total_tokens > 0 {
-                    let model = context.as_ref().and_then(|turn| turn.model.clone());
-                    legacy
-                        .entry(current_turn.clone())
-                        .or_default()
-                        .entry((day.into(), model))
-                        .or_default()
-                        .add(delta);
+                if delta.total_tokens == 0 {
+                    continue;
                 }
+                if !current_turn
+                    .iter()
+                    .chain(&root_turn)
+                    .any(|id| turns.contains(id))
+                {
+                    rollout
+                        .untracked
+                        .extend(current_turn.iter().chain(&root_turn).cloned());
+                    continue;
+                }
+                let model = context.as_ref().and_then(|turn| turn.model.clone());
+                legacy
+                    .entry(current_turn.clone())
+                    .or_default()
+                    .entry((day.into(), model))
+                    .or_default()
+                    .add(delta);
             }
             _ => {}
         }
@@ -333,95 +372,91 @@ impl UsageIndex {
             unreadable: 0,
         };
 
+        let chat_map: HashMap<_, _> = data
+            .chats
+            .iter()
+            .map(|chat| (chat.id.as_str(), chat))
+            .collect();
+        let mut turns = HashSet::new();
         for account in &data.accounts {
-            let profile = store.profile_path(&account.id)?;
-            if !profile
-                .symlink_metadata()
-                .is_ok_and(|metadata| metadata.is_dir())
-            {
-                continue;
-            }
-            let chat_map: HashMap<_, _> = data
-                .chats
-                .iter()
-                .filter(|chat| chat.account_id == account.id)
-                .map(|chat| (chat.id.as_str(), chat))
-                .collect();
-            if chat_map.is_empty() {
-                continue;
-            }
-            let mut candidates = Vec::new();
-            for folder in ["sessions", "archived_sessions"] {
+            let profile = store.profile_dir(&account.id)?;
+            turns.extend(crate::history::turns(&profile)?);
+        }
+        let mut candidates = Vec::new();
+        if !chat_map.is_empty() {
+            for folder in crate::history::SESSION_DIRS {
                 find_rollouts(
-                    &profile.join(folder),
+                    &store.history_home.join(folder),
                     &mut candidates,
                     &mut report.unreadable,
                 );
             }
+        }
 
-            for (path, metadata) in &candidates {
-                present.insert(path.clone());
-                let modified = metadata.modified().ok();
-                if files.get(path).is_some_and(|cache| {
-                    cache.length == metadata.len() && cache.modified == modified
-                }) {
-                    continue;
+        for (path, metadata) in &candidates {
+            present.insert(path.clone());
+            let modified = metadata.modified().ok();
+            if files.get(path).is_some_and(|cache| {
+                cache.length == metadata.len()
+                    && cache.modified == modified
+                    && cache.rollout.untracked.is_disjoint(&turns)
+            }) {
+                continue;
+            }
+            match read_rollout(path, &turns) {
+                Ok(rollout) => {
+                    files.insert(
+                        path.clone(),
+                        CachedRollout {
+                            length: metadata.len(),
+                            modified,
+                            rollout,
+                        },
+                    );
                 }
-                match read_rollout(path) {
-                    Ok(rollout) => {
-                        files.insert(
-                            path.clone(),
-                            CachedRollout {
-                                length: metadata.len(),
-                                modified,
-                                rollout,
-                            },
-                        );
-                    }
-                    Err(_) => {
-                        files.remove(path);
-                        report.unreadable += 1;
+                Err(_) => {
+                    files.remove(path);
+                    report.unreadable += 1;
+                }
+            }
+        }
+
+        let mut threads: HashMap<&str, &CachedRollout> = HashMap::new();
+        for (path, _) in &candidates {
+            if let Some(cache) = files.get(path) {
+                if let Some(meta) = &cache.rollout.meta {
+                    let entry = threads.entry(&meta.id).or_insert(cache);
+                    // Moving a session to the archive may briefly leave two copies.
+                    if (cache.length, cache.modified) > (entry.length, entry.modified) {
+                        *entry = cache;
                     }
                 }
             }
-
-            let mut threads: HashMap<&str, &CachedRollout> = HashMap::new();
-            for (path, _) in &candidates {
-                if let Some(cache) = files.get(path) {
-                    if let Some(meta) = &cache.rollout.meta {
-                        let entry = threads.entry(&meta.id).or_insert(cache);
-                        // Moving a session to the archive may briefly leave two copies.
-                        if (cache.length, cache.modified) > (entry.length, entry.modified) {
-                            *entry = cache;
-                        }
-                    }
-                }
+        }
+        for (&thread_id, cache) in &threads {
+            let Some(chat) = find_chat(thread_id, &threads, &chat_map) else {
+                continue;
+            };
+            let meta = cache.rollout.meta.as_ref().unwrap();
+            let subagent = thread_id != chat.id;
+            let row = |date: &str, model: Option<&str>, tokens| UsageRow {
+                date: date.into(),
+                account_id: chat.account_id.clone(),
+                project_id: chat.project_id.clone(),
+                chat_id: chat.id.clone(),
+                thread_id: meta.id.clone(),
+                subagent,
+                agent_name: meta.agent_name().map(str::to_owned),
+                agent_role: meta.role().map(str::to_owned),
+                model: model.map(str::to_owned),
+                tokens,
+            };
+            for ((date, model), tokens) in &cache.rollout.daily {
+                report.rows.push(row(date, model.as_deref(), *tokens));
             }
-            for (&thread_id, cache) in &threads {
-                let Some(chat) = find_chat(thread_id, &threads, &chat_map) else {
-                    continue;
-                };
-                let meta = cache.rollout.meta.as_ref().unwrap();
-                let subagent = thread_id != chat.id;
-                let row = |date: &str, model: Option<&str>, tokens| UsageRow {
-                    date: date.into(),
-                    account_id: account.id.clone(),
-                    project_id: chat.project_id.clone(),
-                    chat_id: chat.id.clone(),
-                    thread_id: meta.id.clone(),
-                    subagent,
-                    agent_name: meta.agent_name().map(str::to_owned),
-                    agent_role: meta.role().map(str::to_owned),
-                    model: model.map(str::to_owned),
-                    tokens,
-                };
-                for ((date, model), tokens) in &cache.rollout.daily {
-                    report.rows.push(row(date, model.as_deref(), *tokens));
-                }
-                if cache.rollout.daily.is_empty() && subagent {
-                    if let Some(day) = &cache.rollout.start_day {
-                        report.rows.push(row(day, None, Tokens::default()));
-                    }
+            if cache.rollout.daily.is_empty() && subagent && cache.rollout.untracked.is_empty() {
+                if let Some(day) = &cache.rollout.start_day {
+                    report.rows.push(row(day, None, Tokens::default()));
                 }
             }
         }
@@ -573,7 +608,7 @@ mod tests {
                 ),
             ],
         );
-        let parsed = read_rollout(&log).unwrap();
+        let parsed = read_rollout(&log, &HashSet::from(["old".into(), "new".into()])).unwrap();
         assert_eq!(parsed.daily.len(), 2);
         let old = parsed
             .daily
@@ -621,7 +656,7 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-        let home = store.profile_dir(&account_id).unwrap();
+        let home = store.profile_path(&account_id).unwrap();
         let sessions = home.join("sessions/2026/12/14");
         let archived = home.join("archived_sessions");
         fs::create_dir_all(&sessions).unwrap();
@@ -670,10 +705,26 @@ mod tests {
             ],
         );
         let other_sessions = store.profile_dir(&other_id).unwrap().join("sessions");
-        fs::create_dir_all(&other_sessions).unwrap();
-        fs::copy(&main, other_sessions.join("rollout-main.jsonl")).unwrap();
-
         let index = UsageIndex::default();
+        index.report(&store).unwrap();
+        assert!(other_sessions
+            .join("2026/12/14/rollout-main.jsonl")
+            .exists());
+        append(
+            &main,
+            &[response(day, "main", "external", "other-client", 1000)],
+        );
+        append(
+            &child,
+            &[response(
+                day,
+                "child",
+                "external-agent",
+                "other-agent",
+                1000,
+            )],
+        );
+
         for _ in 0..2 {
             let report = index.report(&store).unwrap();
             assert_eq!(report.rows.len(), 3);
@@ -700,6 +751,18 @@ mod tests {
             &child,
             &[response(day, "child", "turn-2", "child-response-2", 140)],
         );
+        // The file can appear before Kraiven receives turn/started.
+        assert_eq!(
+            index
+                .report(&store)
+                .unwrap()
+                .rows
+                .iter()
+                .map(|row| row.tokens.total_tokens)
+                .sum::<u64>(),
+            260
+        );
+        crate::history::record_turn(&home, "turn-2").unwrap();
         let refreshed = index.report(&store).unwrap();
         assert_eq!(
             refreshed
